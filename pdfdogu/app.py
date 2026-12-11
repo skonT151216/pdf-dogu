@@ -7,16 +7,16 @@ import sys
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QPoint, QRect, QRectF, QSettings, Qt, QThread, Signal
-from PySide6.QtGui import (QColor, QFont, QIcon, QPainter, QPen, QPixmap)
+from PySide6.QtCore import QByteArray, QPoint, QRect, QRectF, QSettings, QSize, Qt, QThread, Signal
+from PySide6.QtGui import (QColor, QFont, QIcon, QPainter, QPen, QPixmap, QTransform)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QButtonGroup, QComboBox, QDialog, QFileDialog, QFrame,
-    QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
-    QProgressBar, QProgressDialog, QPushButton, QRadioButton, QScrollArea, QSpinBox,
+    QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame,
+    QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
+    QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton, QRadioButton, QScrollArea, QSpinBox,
     QStackedWidget, QTextBrowser, QVBoxLayout, QWidget)
 
-from . import __version__, core, hwp, updater
+from . import __version__, core, extra, hwp, ocr, pastetext, updater
 
 APP_NAME = "SkonPDF"
 COPYRIGHT = "© 2026 SkonPDF"
@@ -41,6 +41,12 @@ ICONS = {
     "rotate": '<path d="M21 12a9 9 0 1 1-9-9c2.52 0 4.93 1 6.74 2.74L21 8"/><path d="M21 3v5h-5"/>',
     "images": '<path d="M18 22H4a2 2 0 0 1-2-2V6"/><path d="m22 13-1.296-1.296a2.41 2.41 0 0 0-3.408 0L11 18"/><circle cx="12" cy="8" r="2"/><rect width="16" height="16" x="6" y="2" rx="2"/>',
     "fileimage": '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><circle cx="10" cy="12" r="2"/><path d="m20 17-1.296-1.296a2.41 2.41 0 0 0-3.408 0L9 22"/>',
+    "organize": '<rect width="7" height="9" x="3" y="3" rx="1"/><rect width="7" height="5" x="14" y="3" rx="1"/><rect width="7" height="9" x="14" y="12" rx="1"/><rect width="7" height="5" x="3" y="16" rx="1"/>',
+    "redact": '<path d="M9.88 9.88a3 3 0 1 0 4.24 4.24"/><path d="M10.73 5.08A10.43 10.43 0 0 1 12 5c7 0 10 7 10 7a13.16 13.16 0 0 1-1.67 2.68"/><path d="M6.61 6.61A13.53 13.53 0 0 0 2 12s3 7 10 7a9.74 9.74 0 0 0 5.39-1.61"/><line x1="2" x2="22" y1="2" y2="22"/>',
+    "stamp": '<path d="M5 22h14"/><path d="M19.27 13.73A2.5 2.5 0 0 0 17.5 13h-11A2.5 2.5 0 0 0 4 15.5V17a1 1 0 0 0 1 1h14a1 1 0 0 0 1-1v-1.5c0-.66-.26-1.3-.73-1.77Z"/><path d="M14 13V8.5C14 7 15 7 15 5a3 3 0 0 0-3-3c-1.66 0-3 1-3 3s1 2 1 3.5V13"/>',
+    "lock": '<rect width="18" height="11" x="3" y="11" rx="2" ry="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
+    "ocr": '<path d="M3 7V5a2 2 0 0 1 2-2h2"/><path d="M17 3h2a2 2 0 0 1 2 2v2"/><path d="M21 17v2a2 2 0 0 1-2 2h-2"/><path d="M7 21H5a2 2 0 0 1-2-2v-2"/><path d="M7 8h8"/><path d="M7 12h10"/><path d="M7 16h6"/>',
+    "paste": '<rect width="8" height="4" x="8" y="2" rx="1" ry="1"/><path d="M16 4h2a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V6a2 2 0 0 1 2-2h2"/><path d="M12 11h4"/><path d="M12 16h4"/><path d="M8 11h.01"/><path d="M8 16h.01"/>',
     "upload": '<path d="M21 15v4a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2v-4"/><polyline points="17 8 12 3 7 8"/><line x1="12" x2="12" y1="3" y2="15"/>',
 }
 
@@ -415,6 +421,7 @@ class ToolPage(QWidget):
         row.addWidget(self.open_btn)
         row.addWidget(self.run_btn)
         rv.addLayout(row)
+        self.run_row = row
         self.bar = QProgressBar()
         self.bar.setTextVisible(False)
         self.bar.setFixedHeight(6)
@@ -996,6 +1003,685 @@ class HwpToImagePage(ToolPage):
         return [("한글 → 이미지", lambda cb: hwp.hwp_to_images(files, fmt, dpi, d, progress=cb))]
 
 
+# ───────────────────────────── 11. 페이지 정리 ─────────────────────────────
+
+class ThumbThread(QThread):
+    thumb = Signal(int, bytes)
+    failed = Signal(str)
+
+    def __init__(self, src):
+        super().__init__()
+        self.src, self.stop = src, False
+
+    def run(self):
+        try:
+            for i, png in extra.thumbnails(self.src, 150):
+                if self.stop:
+                    return
+                self.thumb.emit(i, png)
+        except Exception as e:
+            self.failed.emit(str(e))
+
+
+class OrganizePage(ToolPage):
+    title, desc = ("페이지 정리", "쪽을 한눈에 보면서 끌어서 순서를 바꾸고, 돌리거나 지운 뒤 새 PDF로 저장합니다. "
+                   "원본 파일은 그대로 남아요.")
+
+    def run_label(self):
+        return "정리한 PDF 저장"
+
+    def build(self):
+        self._thread = None
+        c, v = card("1. PDF 선택")
+        self.files = FileList(PDF_EXT, multi=False)
+        self.files.changed.connect(self._load)
+        v.addWidget(self.files)
+        self.v.addWidget(c)
+
+        c, v = card("2. 쪽 정리하기")
+        bar = QHBoxLayout()
+        for label, fn in [("↺ 왼쪽으로 돌리기", lambda: self._rotate(-90)),
+                          ("↻ 오른쪽으로 돌리기", lambda: self._rotate(90)),
+                          ("고른 쪽 지우기", self._delete), ("처음대로", self._load)]:
+            b = QPushButton(label)
+            b.setObjectName("small")
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(fn)
+            bar.addWidget(b)
+        bar.addStretch()
+        self.info = QLabel("")
+        self.info.setObjectName("muted")
+        bar.addWidget(self.info)
+        v.addLayout(bar)
+        self.grid = QListWidget()
+        self.grid.setObjectName("thumbs")
+        self.grid.setViewMode(QListView.IconMode)
+        self.grid.setIconSize(QSize(120, 160))
+        self.grid.setGridSize(QSize(146, 200))
+        self.grid.setResizeMode(QListView.Adjust)
+        self.grid.setMovement(QListView.Snap)
+        self.grid.setDragDropMode(QAbstractItemView.InternalMove)
+        self.grid.setDefaultDropAction(Qt.MoveAction)
+        self.grid.setSelectionMode(QAbstractItemView.ExtendedSelection)
+        self.grid.setMinimumHeight(430)
+        self.grid.setWordWrap(True)
+        self.grid.model().rowsMoved.connect(lambda *_: self._count())
+        v.addWidget(self.grid)
+        v.addWidget(hint("쪽을 끌어다 놓으면 순서가 바뀌어요. Ctrl이나 Shift를 누른 채 누르면 여러 쪽을 한꺼번에 고를 수 있어요. "
+                         "키보드 Delete 키로도 지울 수 있어요."))
+        self.v.addWidget(c)
+
+        c, v = card("3. 저장")
+        self.out = OutputBox(filename="정리한 문서")
+        v.addWidget(self.out)
+        self.v.addWidget(c)
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_Delete and self.grid.hasFocus():
+            self._delete()
+        else:
+            super().keyPressEvent(e)
+
+    def _load(self):
+        if self._thread:
+            self._thread.stop = True
+            self._thread.wait(2000)
+        self.grid.clear()
+        self._pix = {}
+        f = self.files.current()
+        if not f:
+            self._count()
+            return
+        if self.out.name is not None:
+            self.out.name.setText(f"{Path(f).stem}_정리")
+        self._thread = ThumbThread(f)
+        self._thread.thumb.connect(self._add_thumb)
+        self._thread.failed.connect(lambda m: QMessageBox.warning(self, APP_NAME, m))
+        self._thread.start()
+
+    def _add_thumb(self, i, png):
+        pm = QPixmap()
+        pm.loadFromData(png)
+        self._pix[i] = pm
+        it = QListWidgetItem(QIcon(pm), f"{i + 1}쪽")
+        it.setData(Qt.UserRole, (i, 0))
+        it.setTextAlignment(Qt.AlignHCenter)
+        it.setFlags(it.flags() & ~Qt.ItemIsDropEnabled)
+        self.grid.addItem(it)
+        self._count()
+
+    def _items(self):
+        return [self.grid.item(r) for r in range(self.grid.count())]
+
+    def _rotate(self, deg):
+        sel = self.grid.selectedItems()
+        if not sel:
+            QMessageBox.information(self, APP_NAME, "돌릴 쪽을 먼저 눌러 골라 주세요.")
+            return
+        for it in sel:
+            pno, rot = it.data(Qt.UserRole)
+            rot = (rot + deg) % 360
+            it.setData(Qt.UserRole, (pno, rot))
+            pm = self._pix[pno].transformed(QTransform().rotate(rot), Qt.SmoothTransformation)
+            it.setIcon(QIcon(pm))
+            it.setText(f"{pno + 1}쪽" + (f"  ↻{rot}°" if rot else ""))
+        self._count()
+
+    def _delete(self):
+        for it in self.grid.selectedItems():
+            self.grid.takeItem(self.grid.row(it))
+        self._count()
+
+    def _count(self):
+        f = self.files.current()
+        if not f:
+            self.info.setText("")
+            return
+        try:
+            n = core.page_count(f)
+        except Exception:
+            n = self.grid.count()
+        kept = self.grid.count()
+        moved = [it.data(Qt.UserRole)[0] for it in self._items()] != sorted(it.data(Qt.UserRole)[0] for it in self._items())
+        parts = [f"{kept}/{n}쪽 남김"]
+        if moved:
+            parts.append("순서 바뀜")
+        rot = sum(1 for it in self._items() if it.data(Qt.UserRole)[1])
+        if rot:
+            parts.append(f"{rot}쪽 돌림")
+        self.info.setText(" · ".join(parts))
+
+    def jobs(self):
+        f = self.files.current()
+        if not f:
+            return []
+        if self._thread and self._thread.isRunning():
+            raise ValueError("쪽 그림을 아직 불러오는 중이에요. 잠시 뒤에 다시 눌러 주세요.")
+        order = [it.data(Qt.UserRole) for it in self._items()]
+        out = self.out.out_file(f)
+        return [("페이지 정리", lambda cb: extra.organize_pdf(f, order, out, progress=cb))]
+
+
+# ───────────────────────────── 12. 개인정보 가리기 ─────────────────────────────
+
+class RedactCanvas(CropCanvas):
+    """여러 상자를 그릴 수 있는 미리보기."""
+
+    def __init__(self):
+        super().__init__()
+        self.boxes: list = []
+
+    def mouseReleaseEvent(self, e):
+        if self._drag:
+            self._cur = e.position().toPoint()
+            self._set_from_drag()
+            self._drag = None
+            if self.frac and (self.frac[2] - self.frac[0]) > 0.005 and (self.frac[3] - self.frac[1]) > 0.003:
+                self.boxes.append(self.frac)
+            self.frac = None
+            self.update()
+            self.selected.emit()
+
+    def paintEvent(self, e):
+        QLabel.paintEvent(self, e)
+        if not self.pm:
+            return
+        p = QPainter(self)
+        ir = self.img_rect()
+        p.setRenderHint(QPainter.SmoothPixmapTransform)
+        p.drawPixmap(ir, self.pm)
+        p.setPen(QPen(QColor("#e2e8f0"), 1))
+        p.drawRect(ir.adjusted(0, 0, -1, -1))
+        for fr in self.boxes + ([self.frac] if self.frac else []):
+            x0, y0, x1, y1 = fr
+            r = QRectF(ir.left() + x0 * ir.width(), ir.top() + y0 * ir.height(),
+                       (x1 - x0) * ir.width(), (y1 - y0) * ir.height())
+            p.fillRect(r, QColor(15, 23, 42, 200))
+            p.setPen(QPen(QColor(PINK), 1.5))
+            p.drawRect(r)
+        p.end()
+
+
+class RedactPage(ToolPage):
+    title, desc = ("개인정보 가리기", "이름·주민번호·전화번호처럼 남에게 보이면 안 되는 내용을 까맣게 지웁니다. "
+                   "위에 덮기만 하는 게 아니라 그 아래 글자와 그림을 실제로 지워서, 복사하거나 검색해도 나오지 않아요.")
+
+    def run_label(self):
+        return "가린 PDF 만들기"
+
+    def build(self):
+        self.boxes: dict[int, list] = {}
+        c, v = card("1. PDF 선택")
+        self.files = FileList(PDF_EXT, multi=False)
+        self.files.changed.connect(self._file_changed)
+        v.addWidget(self.files)
+        self.v.addWidget(c)
+
+        c, v = card("2. 자동으로 찾아 가리기")
+        row = QHBoxLayout()
+        self.kinds = {}
+        for key, label in [("rrn", "주민등록번호"), ("phone", "전화번호"), ("email", "이메일 주소")]:
+            cb = QCheckBox(label)
+            self.kinds[key] = cb
+            row.addWidget(cb)
+        row.addStretch()
+        v.addLayout(row)
+        self.words = QLineEdit()
+        self.words.setPlaceholderText("예: 홍길동, 김철수   (쉼표로 구분)")
+        v.addLayout(form_row("가릴 낱말", self.words))
+        self.pages = page_field()
+        v.addLayout(form_row("찾을 페이지", self.pages))
+        v.addWidget(hint("글자로 된 PDF에서만 찾을 수 있어요. 스캔한 PDF는 먼저 '글자 인식'을 하거나 아래에서 직접 상자를 그려 주세요."))
+        self.v.addWidget(c)
+
+        c, v = card("3. 직접 상자 그리기 (선택)")
+        row = QHBoxLayout()
+        self.canvas = RedactCanvas()
+        self.canvas.set_page(None)
+        self.canvas.selected.connect(self._boxes_changed)
+        row.addWidget(self.canvas, 3)
+        side = QVBoxLayout()
+        self.pno = QSpinBox()
+        self.pno.setMinimum(1)
+        self.pno.setPrefix("미리보기 ")
+        self.pno.setSuffix(" 쪽")
+        self.pno.valueChanged.connect(self._load_preview)
+        side.addWidget(self.pno)
+        self.box_lbl = hint("가릴 곳을 마우스로 끌어 상자를 그리세요. 여러 개 그릴 수 있어요.")
+        side.addWidget(self.box_lbl)
+        for label, fn in [("이 쪽 마지막 상자 취소", self._undo), ("이 쪽 상자 모두 지우기", self._clear_page),
+                          ("모든 쪽 상자 지우기", self._clear_all)]:
+            b = QPushButton(label)
+            b.setObjectName("small")
+            b.clicked.connect(fn)
+            side.addWidget(b)
+        side.addStretch()
+        row.addLayout(side, 2)
+        v.addLayout(row)
+        self.v.addWidget(c)
+
+        c, v = card("4. 저장 위치")
+        self.out = OutputBox()
+        v.addWidget(self.out)
+        v.addWidget(hint("새 파일 이름 끝에 '_가림'이 붙고, 원본은 그대로 남아요. 문서 정보(작성자 등)도 함께 지워요."))
+        self.v.addWidget(c)
+
+    def _file_changed(self):
+        self.boxes = {}
+        self.pno.blockSignals(True)
+        self.pno.setValue(1)
+        self.pno.blockSignals(False)
+        self._load_preview()
+
+    def _load_preview(self):
+        f = self.files.current()
+        self._store()
+        if not f:
+            self.canvas.boxes = []
+            self.canvas.set_page(None)
+            return
+        try:
+            n = core.page_count(f)
+            self.pno.blockSignals(True)
+            self.pno.setMaximum(n)
+            self.pno.blockSignals(False)
+            png, _, _ = core.render_page_png(f, self.pno.value() - 1, 520, 640)
+            self.canvas.set_page(png)
+        except Exception as e:
+            self.canvas.set_page(None)
+            self.canvas.setText(f"미리보기를 열 수 없어요: {e}")
+        self._shown = self.pno.value() - 1
+        self.canvas.boxes = list(self.boxes.get(self._shown, []))
+        self.canvas.update()
+        self._boxes_changed()
+
+    def _store(self):
+        shown = getattr(self, "_shown", None)
+        if shown is not None:
+            if self.canvas.boxes:
+                self.boxes[shown] = list(self.canvas.boxes)
+            else:
+                self.boxes.pop(shown, None)
+
+    def _boxes_changed(self):
+        self._store()
+        total = sum(len(b) for b in self.boxes.values())
+        here = len(self.canvas.boxes)
+        self.box_lbl.setText(f"이 쪽 상자 {here}개 · 모든 쪽 {total}개" if total
+                             else "가릴 곳을 마우스로 끌어 상자를 그리세요. 여러 개 그릴 수 있어요.")
+
+    def _undo(self):
+        if self.canvas.boxes:
+            self.canvas.boxes.pop()
+            self.canvas.update()
+            self._boxes_changed()
+
+    def _clear_page(self):
+        self.canvas.boxes = []
+        self.canvas.update()
+        self._boxes_changed()
+
+    def _clear_all(self):
+        self.boxes = {}
+        self._clear_page()
+
+    def jobs(self):
+        f = self.files.current()
+        if not f:
+            return []
+        self._store()
+        kinds = [k for k, cb in self.kinds.items() if cb.isChecked()]
+        words = [w.strip() for w in self.words.text().replace("，", ",").split(",") if w.strip()]
+        boxes = {k: list(v) for k, v in self.boxes.items() if v}
+        if not (kinds or words or boxes):
+            raise ValueError("가릴 내용을 정해 주세요. 자동으로 찾을 항목을 고르거나, 낱말을 적거나, 미리보기에 상자를 그리면 돼요.")
+        d, pg = self.out.out_dir(), self.pages.text()
+        return [(Path(f).name, lambda cb: extra.redact_pdf(f, boxes, words, kinds, pg, d, progress=cb))]
+
+
+# ───────────────────────────── 13. 워터마크·쪽 번호 ─────────────────────────────
+
+class StampPage(ToolPage):
+    title, desc = ("워터마크·쪽 번호", "여러 PDF에 한꺼번에 '대외비' 같은 흐린 글자나 쪽 번호를 넣습니다. "
+                   "돌아가 있는 쪽도 똑바로 보이게 넣어요.")
+
+    def build(self):
+        c, v = card("1. PDF 선택 (여러 개 가능)")
+        self.files = FileList(PDF_EXT)
+        v.addWidget(self.files)
+        self.v.addWidget(c)
+
+        c, v = card("2. 워터마크")
+        self.wm = QLineEdit()
+        self.wm.setPlaceholderText("예: 대외비, 학교 내부용, 초안   (비워 두면 넣지 않음)")
+        v.addLayout(form_row("글자", self.wm))
+        self.wm_size = QSpinBox()
+        self.wm_size.setRange(10, 200)
+        self.wm_size.setValue(60)
+        self.wm_size.setSuffix(" pt")
+        self.wm_op = QSpinBox()
+        self.wm_op.setRange(5, 100)
+        self.wm_op.setValue(15)
+        self.wm_op.setSuffix(" %  진하기")
+        self.wm_angle = QComboBox()
+        for label, val in [("비스듬히 (45°)", 45), ("가로로 (0°)", 0), ("세로로 (90°)", 90)]:
+            self.wm_angle.addItem(label, val)
+        v.addLayout(form_row("모양", self.wm_size, self.wm_op, self.wm_angle))
+        self.v.addWidget(c)
+
+        c, v = card("3. 쪽 번호")
+        self.num = QCheckBox("쪽 번호 넣기")
+        v.addWidget(self.num)
+        self.num_fmt = QComboBox()
+        for label, key in [("- 1 -", "dash"), ("1", "plain"), ("1 / 10", "total"), ("1쪽", "korean")]:
+            self.num_fmt.addItem(label, key)
+        self.num_pos = QComboBox()
+        for label, key in [("아래 가운데", "bottom-center"), ("아래 오른쪽", "bottom-right"),
+                           ("아래 왼쪽", "bottom-left"), ("위 가운데", "top-center"),
+                           ("위 오른쪽", "top-right"), ("위 왼쪽", "top-left")]:
+            self.num_pos.addItem(label, key)
+        v.addLayout(form_row("모양·위치", self.num_fmt, self.num_pos))
+        self.num_start = QSpinBox()
+        self.num_start.setRange(0, 99999)
+        self.num_start.setValue(1)
+        self.num_start.setPrefix("시작 번호 ")
+        self.num_size = QSpinBox()
+        self.num_size.setRange(6, 40)
+        self.num_size.setValue(10)
+        self.num_size.setSuffix(" pt")
+        v.addLayout(form_row("번호", self.num_start, self.num_size))
+        self.v.addWidget(c)
+
+        c, v = card("4. 적용할 페이지와 저장 위치")
+        self.pages = page_field()
+        v.addLayout(form_row("페이지", self.pages))
+        v.addWidget(hint("예: '2-'로 적으면 표지(1쪽)를 빼고 넣어요. 쪽 번호는 고른 페이지 안에서 차례로 매겨집니다."))
+        self.out = OutputBox()
+        v.addWidget(self.out)
+        self.v.addWidget(c)
+
+    def jobs(self):
+        wm, numbers = self.wm.text().strip(), self.num.isChecked()
+        if self.files.paths() and not wm and not numbers:
+            raise ValueError("워터마크 글자를 적거나 '쪽 번호 넣기'를 켜 주세요.")
+        kw = dict(watermark=wm, wm_size=self.wm_size.value(), wm_opacity=self.wm_op.value() / 100,
+                  wm_angle=self.wm_angle.currentData(), numbers=numbers,
+                  num_format=self.num_fmt.currentData(), num_pos=self.num_pos.currentData(),
+                  num_start=self.num_start.value(), num_size=self.num_size.value(),
+                  pages=self.pages.text(), out_dir=self.out.out_dir())
+        return [(Path(f).name, lambda cb, f=f: extra.stamp_pdf(f, progress=cb, **kw))
+                for f in self.files.paths()]
+
+
+# ───────────────────────────── 14. 암호 걸기·풀기 ─────────────────────────────
+
+class PasswordPage(ToolPage):
+    title, desc = ("암호 걸기·풀기", "PDF를 열 때 암호를 묻게 하거나(AES-256), 암호를 아는 파일의 암호를 없앱니다.")
+
+    def build(self):
+        c, v = card("1. 할 일")
+        r, self.mode, b = radio_group([("lock", "암호 걸기"), ("unlock", "암호 풀기")], "lock")
+        v.addLayout(r)
+        b["unlock"].toggled.connect(self._mode_changed)
+        self.v.addWidget(c)
+
+        c, v = card("2. PDF 선택 (여러 개 가능)")
+        self.files = FileList(PDF_EXT, show_pages=False)
+        v.addWidget(self.files)
+        self.v.addWidget(c)
+
+        c, v = card("3. 암호")
+        self.pw = QLineEdit()
+        self.pw.setEchoMode(QLineEdit.Password)
+        self.pw.setPlaceholderText("암호")
+        v.addLayout(form_row("암호", self.pw))
+        self.pw2 = QLineEdit()
+        self.pw2.setEchoMode(QLineEdit.Password)
+        self.pw2.setPlaceholderText("한 번 더 입력")
+        self.pw2_row = QWidget()
+        rr = form_row("암호 확인", self.pw2)
+        rr.setContentsMargins(0, 0, 0, 0)
+        self.pw2_row.setLayout(rr)
+        v.addWidget(self.pw2_row)
+        self.show = QCheckBox("암호 보이기")
+        self.show.toggled.connect(lambda on: [e.setEchoMode(QLineEdit.Normal if on else QLineEdit.Password)
+                                              for e in (self.pw, self.pw2)])
+        v.addWidget(self.show)
+        self.pw_hint = hint("암호를 잊으면 SkonPDF로도 열 수 없어요. 꼭 따로 적어 두세요. 여러 파일에 같은 암호가 걸려요.")
+        v.addWidget(self.pw_hint)
+        self.v.addWidget(c)
+
+        c, v = card("4. 저장 위치")
+        self.out = OutputBox()
+        v.addWidget(self.out)
+        self.v.addWidget(c)
+
+    def run_label(self):
+        return "실행"
+
+    def _mode_changed(self, unlock):
+        self.pw2_row.setVisible(not unlock)
+        self.pw_hint.setText("파일을 열 때 쓰는 암호를 넣어 주세요. 암호를 모르는 파일은 풀 수 없어요."
+                             if unlock else
+                             "암호를 잊으면 SkonPDF로도 열 수 없어요. 꼭 따로 적어 두세요. 여러 파일에 같은 암호가 걸려요.")
+
+    def jobs(self):
+        files = self.files.paths()
+        if not files:
+            return []
+        pw, d = self.pw.text(), self.out.out_dir()
+        if checked_key(self.mode) == "lock":
+            if len(pw) < 4:
+                raise ValueError("암호는 4글자 이상으로 정해 주세요.")
+            if pw != self.pw2.text():
+                raise ValueError("두 번 입력한 암호가 서로 달라요.")
+            return [(Path(f).name, lambda cb, f=f: extra.encrypt_pdf(f, pw, d, progress=cb)) for f in files]
+        if not pw:
+            raise ValueError("파일의 암호를 입력해 주세요.")
+        return [(Path(f).name, lambda cb, f=f: extra.decrypt_pdf(f, pw, d, progress=cb)) for f in files]
+
+
+# ───────────────────────────── 15. 글자 인식(OCR) ─────────────────────────────
+
+class OcrPage(ToolPage):
+    title, desc = ("글자 인식(OCR)", "스캔하거나 사진으로 찍은 PDF에서 글자를 읽어, 검색하고 복사할 수 있는 PDF로 만듭니다. "
+                   "PC에 들어 있는 Windows 한국어 글자 인식을 써서 인터넷 없이 동작해요.")
+
+    def run_label(self):
+        return "글자 인식 시작"
+
+    def build(self):
+        self.note, nv = card()
+        self.note.setObjectName("notice")
+        self.note_lbl = QLabel("")
+        self.note_lbl.setWordWrap(True)
+        nv.addWidget(self.note_lbl)
+        self.v.addWidget(self.note)
+        self._check()
+
+        c, v = card("1. PDF 선택 (여러 개 가능)")
+        self.files = FileList(PDF_EXT)
+        v.addWidget(self.files)
+        self.v.addWidget(c)
+
+        c, v = card("2. 설정")
+        self.pages = page_field()
+        v.addLayout(form_row("페이지", self.pages))
+        self.quality = QComboBox()
+        self.quality.addItem("보통 (빠름)", 300)
+        self.quality.addItem("작은 글씨까지 꼼꼼히 (느림)", 400)
+        v.addLayout(form_row("정밀도", self.quality))
+        self.skip = QCheckBox("이미 글자가 있는 쪽은 건너뛰기")
+        self.skip.setChecked(True)
+        v.addWidget(self.skip)
+        self.also_hwpx = QCheckBox("한글에 붙여넣기용 파일(.hwpx)도 함께 만들기")
+        v.addWidget(self.also_hwpx)
+        v.addWidget(hint("만들어진 PDF는 보기에는 원본과 같고, 그 위에 보이지 않는 글자가 깔려 있어요. "
+                         "글자가 반듯하고 선명할수록 잘 읽어요."))
+        self.v.addWidget(c)
+
+        c, v = card("3. 저장 위치")
+        self.out = OutputBox()
+        v.addWidget(self.out)
+        self.v.addWidget(c)
+
+        self.paste_btn = QPushButton("한글에 붙여넣기용 텍스트 보기")
+        self.paste_btn.setObjectName("ghost")
+        self.paste_btn.setVisible(False)
+        self.paste_btn.clicked.connect(self._to_paste)
+
+    def _check(self):
+        ok, msg = ocr.check_korean()
+        self.ocr_ok = ok
+        self.note_lbl.setText(("✅ " if ok else "⚠️ ") + msg)
+
+    def _on_done(self, outs, errors):
+        super()._on_done(outs, errors)
+        pdfs = [p for p in outs if str(p).lower().endswith(".pdf")]
+        self._last_pdf = pdfs[0] if pdfs else None
+        if self._last_pdf and self.run_row.indexOf(self.paste_btn) < 0:
+            self.run_row.insertWidget(2, self.paste_btn)
+        self.paste_btn.setVisible(bool(self._last_pdf))
+
+    def _to_paste(self):
+        win = self.window()
+        if hasattr(win, "open_paste") and self._last_pdf:
+            win.open_paste(str(self._last_pdf))
+
+    def jobs(self):
+        files = self.files.paths()
+        if not files:
+            return []
+        self._check()
+        if not self.ocr_ok:
+            raise ValueError(self.note_lbl.text().lstrip("⚠️ "))
+        pg, d, dpi, skip, hw = (self.pages.text(), self.out.out_dir(), self.quality.currentData(),
+                                self.skip.isChecked(), self.also_hwpx.isChecked())
+
+        def job(cb, f):
+            res = ocr.ocr_pdf(f, pg, skip_text_pages=skip, out_dir=d, dpi=dpi, progress=cb)
+            if hw:
+                res += pastetext.export(res[0], "hwpx", out_dir=d)
+            return res
+        return [(Path(f).name, lambda cb, f=f: job(cb, f)) for f in files]
+
+
+# ───────────────────────────── 16. 한글에 붙여넣기 ─────────────────────────────
+
+class PastePage(ToolPage):
+    title, desc = ("한글에 붙여넣기", "PDF 글자를 한글(HWP)에 붙였을 때 줄이 끊기거나 띄어쓰기·서식이 깨지지 않도록 정리합니다. "
+                   "문장 중간에서 끊긴 줄은 이어 붙이고, 머리말·쪽 번호는 빼고, 표는 표로 살려요.")
+
+    def run_label(self):
+        return "텍스트 만들기"
+
+    def build(self):
+        c, v = card("1. PDF 선택")
+        self.files = FileList(PDF_EXT, multi=False)
+        v.addWidget(self.files)
+        v.addWidget(hint("글자를 고를 수 있는 PDF라면 바로 쓸 수 있어요. 스캔한 PDF는 먼저 '글자 인식(OCR)'을 해 주세요."))
+        self.v.addWidget(c)
+
+        c, v = card("2. 설정")
+        self.pages = page_field()
+        v.addLayout(form_row("페이지", self.pages))
+        self.tables = QCheckBox("선으로 그린 표는 표로 살리기")
+        self.tables.setChecked(True)
+        self.heads = QCheckBox("머리말·꼬리말·쪽 번호 빼기")
+        self.heads.setChecked(True)
+        v.addWidget(self.tables)
+        v.addWidget(self.heads)
+        self.v.addWidget(c)
+
+        c, v = card("3. 미리보기 (고칠 수 있어요)")
+        self.preview = QPlainTextEdit()
+        self.preview.setObjectName("preview")
+        self.preview.setPlaceholderText("'텍스트 만들기'를 누르면 여기에 정리된 글이 나와요. 필요하면 직접 고친 뒤 복사하거나 저장하세요.")
+        self.preview.setMinimumHeight(320)
+        v.addWidget(self.preview)
+        row = QHBoxLayout()
+        self.stats = QLabel("")
+        self.stats.setObjectName("muted")
+        row.addWidget(self.stats, 1)
+        for label, fn, name in [("복사하기", self._copy, "primary"), ("HWPX로 저장", lambda: self._save("hwpx"), "ghost"),
+                                ("TXT로 저장", lambda: self._save("txt"), "ghost")]:
+            b = QPushButton(label)
+            b.setObjectName(name)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        v.addLayout(row)
+        v.addWidget(hint("'복사하기'는 숨은 서식 없이 글자만 복사해요. 한글에 붙이면 지금 커서 위치의 글자 모양을 따라가서 깨지지 않아요. "
+                         "표까지 그대로 옮기려면 'HWPX로 저장'한 파일을 한글에서 열어 복사하세요."))
+        self.v.addWidget(c)
+        self.preview.textChanged.connect(self._stats)
+
+    def set_file(self, path: str):
+        self.files.clear()
+        self.files.add([path])
+        self.preview.clear()
+        self.status.setText("'텍스트 만들기'를 누르세요.")
+
+    def _stats(self):
+        t = self.preview.toPlainText()
+        if not t.strip():
+            self.stats.setText("")
+            return
+        paras = [b for b in pastetext.blocks_from_text(t)]
+        np_ = sum(1 for b in paras if b.kind == "p")
+        nt = sum(1 for b in paras if b.kind == "table")
+        self.stats.setText(f"문단 {np_}개" + (f" · 표 {nt}개" if nt else "") + f" · {len(t):,}자")
+
+    def jobs(self):
+        f = self.files.current()
+        if not f:
+            return []
+        pg, tb, hd = self.pages.text(), self.tables.isChecked(), self.heads.isChecked()
+        return [("텍스트 만들기", lambda cb: pastetext.extract_blocks(f, pg, tables=tb, drop_headers=hd, progress=cb))]
+
+    def _on_done(self, outs, errors):
+        self._finish()
+        text = pastetext.to_text(outs)
+        self.preview.setPlainText(text)
+        self.status.setText("정리했어요. 미리보기를 확인한 뒤 복사하거나 저장하세요." if text else "글자를 찾지 못했어요.")
+
+    def summary(self, outs):
+        return ""
+
+    def _copy(self):
+        t = self.preview.toPlainText().strip()
+        if not t:
+            QMessageBox.information(self, APP_NAME, "먼저 '텍스트 만들기'를 눌러 주세요.")
+            return
+        QApplication.clipboard().setText(t.replace("\n", "\r\n") if os.name == "nt" else t)
+        self.status.setText("복사했어요. 한글에서 Ctrl+V로 붙이면 됩니다.")
+
+    def _save(self, fmt):
+        t = self.preview.toPlainText().strip()
+        f = self.files.current()
+        if not t or not f:
+            QMessageBox.information(self, APP_NAME, "먼저 '텍스트 만들기'를 눌러 주세요.")
+            return
+        start = str(Path(f).with_name(f"{Path(f).stem}_텍스트.{fmt}"))
+        filt = "한글 문서 (*.hwpx)" if fmt == "hwpx" else "텍스트 (*.txt)"
+        path, _ = QFileDialog.getSaveFileName(self, "저장", start, filt)
+        if not path:
+            return
+        if not path.lower().endswith("." + fmt):
+            path += "." + fmt
+        try:
+            blocks = pastetext.blocks_from_text(t)
+            if Path(path).exists():
+                Path(path).unlink()
+            out = pastetext.save_hwpx(blocks, path) if fmt == "hwpx" else pastetext.save_txt(blocks, path)
+        except Exception as e:
+            QMessageBox.warning(self, APP_NAME, f"저장하지 못했어요: {e}")
+            return
+        self.last_out = Path(out)
+        self.open_btn.setVisible(True)
+        self.status.setText(f"저장했어요: {Path(out).name}")
+
+
 # ───────────────────────────── 메인 창 ─────────────────────────────
 
 TOOLS = [
@@ -1009,6 +1695,12 @@ TOOLS = [
     ("fileimage", "이미지→PDF", "여러 이미지를 한 PDF로", ImageToPdfPage),
     ("extract", "한글→PDF", "HWP·HWPX 일괄 변환", HwpToPdfPage),
     ("images", "한글→이미지", "HWP·HWPX를 PNG·JPG로", HwpToImagePage),
+    ("organize", "페이지 정리", "썸네일로 순서·회전·삭제", OrganizePage),
+    ("redact", "개인정보 가리기", "이름·번호를 완전히 지우기", RedactPage),
+    ("stamp", "워터마크·쪽 번호", "여러 파일에 한꺼번에", StampPage),
+    ("lock", "암호 걸기·풀기", "열 때 암호 묻기", PasswordPage),
+    ("ocr", "글자 인식(OCR)", "스캔 PDF를 글자로", OcrPage),
+    ("paste", "한글에 붙여넣기", "줄·서식 안 깨지게 정리", PastePage),
 ]
 
 STYLE = f"""
@@ -1033,6 +1725,11 @@ QPushButton#nav:checked {{ background: {PINK}; border: 3px solid #2563eb; }}
 #files {{ border: 1px solid #f1e3ea; border-radius: 10px; padding: 4px; background: #fff; }}
 #files::item {{ padding: 7px 8px; border-radius: 6px; }}
 #files::item:selected {{ background: #fce7f3; color: #831843; }}
+#thumbs {{ border: 1px solid #f1e3ea; border-radius: 12px; background: #f8fafc; padding: 6px; }}
+#thumbs::item {{ border-radius: 8px; padding: 4px; color: {INK}; }}
+#thumbs::item:selected {{ background: #fce7f3; color: #831843; border: 2px solid {PINK}; }}
+#preview {{ background: white; border: 1px solid #e2e8f0; border-radius: 10px; padding: 8px; font-size: 14px; }}
+QCheckBox {{ spacing: 6px; }}
 #canvas {{ background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; color: {MUTED}; }}
 QPushButton#primary {{ background: {PINK}; color: white; border: none; border-radius: 12px;
     padding: 11px 30px; font-size: 15px; font-weight: 800; }}
@@ -1128,11 +1825,21 @@ class MainWindow(QMainWindow):
         nv.addStretch()
         group.idClicked.connect(self.stack.setCurrentIndex)
         group.button(0).setChecked(True)
+        self.nav_group = group
 
         h.addWidget(side)
         h.addWidget(self.stack, 1)
         _tidy_spinboxes(self)
         self._threads = []
+
+    def open_paste(self, path: str):
+        for i in range(self.stack.count()):
+            w = self.stack.widget(i)
+            if isinstance(w, PastePage):
+                w.set_file(path)
+                self.nav_group.button(i).setChecked(True)
+                self.stack.setCurrentIndex(i)
+                return
 
     def show_about(self):
         box = QMessageBox(self)
@@ -1143,7 +1850,7 @@ class MainWindow(QMainWindow):
             f"{COPYRIGHT}<br>{FREE_USE}<br>"
             "복사·수정·다른 분께 나눠 드리기도 자유롭습니다. (MIT 라이선스)<br><br>"
             "함께 들어 있는 오픈소스: PyMuPDF(AGPL v3), Qt·PySide6(LGPL v3), "
-            "Pillow(MIT-CMU), pywin32·Python(PSF).<br>"
+            "Pillow(MIT-CMU), python-hwpx(Apache 2.0), lxml(BSD), pywinrt(MIT), pywin32·Python(PSF).<br>"
             "자세한 내용은 설치 폴더의 THIRD_PARTY_NOTICES.txt에 있어요.<br><br>"
             f"소스 코드: <a href='{SOURCE_URL}'>{SOURCE_URL}</a>")
         box.setTextInteractionFlags(Qt.TextBrowserInteraction)
@@ -1273,6 +1980,9 @@ class DownloadThread(QThread):
 
 
 def main():
+    if len(sys.argv) >= 2 and sys.argv[1] == "--selftest":  # 설치 파일을 만들 때 쓰는 자체 시험
+        from . import selftest
+        sys.exit(selftest.run(sys.argv[2] if len(sys.argv) > 2 else "selftest.txt"))
     if os.name == "nt":
         try:
             import ctypes

@@ -1,4 +1,13 @@
 PySide6-Essentials==6.8.*
 pymupdf>=1.25
 Pillow>=10
+python-hwpx>=7.3
 pywin32>=306; sys_platform == "win32"
+winrt-runtime>=2.3; sys_platform == "win32"
+winrt-Windows.Foundation>=2.3; sys_platform == "win32"
+winrt-Windows.Foundation.Collections>=2.3; sys_platform == "win32"
+winrt-Windows.Globalization>=2.3; sys_platform == "win32"
+winrt-Windows.Graphics.Imaging>=2.3; sys_platform == "win32"
+winrt-Windows.Media.Ocr>=2.3; sys_platform == "win32"
+winrt-Windows.Security.Cryptography>=2.3; sys_platform == "win32"
+winrt-Windows.Storage.Streams>=2.3; sys_platform == "win32"

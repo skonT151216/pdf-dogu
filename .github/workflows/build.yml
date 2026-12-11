@@ -39,6 +39,20 @@ jobs:
           7z e sec.zip FilePathCheckerModuleExample.dll -ohwp_security -y
           Get-ChildItem hwp_security
 
+      - name: 한국어 글자 인식 기능 준비 (시험용)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          Get-WindowsCapability -Online -Name "Language.OCR*" | Where-Object Name -like "*ko-KR*" | Format-List Name, State
+          Add-WindowsCapability -Online -Name "Language.OCR~~~ko-KR~0.0.1.0"
+
+      - name: 자체 시험 (소스)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          python -m pdfdogu.selftest st_source.txt
+          Get-Content st_source.txt -Encoding utf8
+
       - name: 버전 정하기
         id: ver
         shell: pwsh
@@ -61,8 +75,17 @@ jobs:
             --add-data "assets;assets" `
             --add-data "hwp_security;hwp_security" `
             --hidden-import win32com.client --hidden-import pythoncom `
+            --collect-all winrt --collect-data hwpx `
             --exclude-module tkinter --exclude-module pkg_resources --exclude-module setuptools `
             main.py
+
+      - name: 자체 시험 (묶은 프로그램)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $p = Start-Process -FilePath "dist\SkonPDF\SkonPDF.exe" -ArgumentList "--selftest", "$pwd\st_frozen.txt" -Wait -PassThru
+          "exit code: $($p.ExitCode)"
+          Get-Content st_frozen.txt -Encoding utf8
 
       - name: 설치 파일 만들기 (Inno Setup)
         shell: pwsh

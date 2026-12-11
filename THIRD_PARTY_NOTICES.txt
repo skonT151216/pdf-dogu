@@ -17,6 +17,18 @@ SkonPDF 자체 코드는 MIT 라이선스입니다(LICENSE.txt). 설치 파일�
 - Pillow — MIT-CMU (HPND) 라이선스 (Jeffrey A. Clark and contributors)
   https://github.com/python-pillow/Pillow
 
+- python-hwpx — Apache License 2.0 (airmang)
+  https://github.com/airmang/python-hwpx
+  한글에 붙여넣기용 HWPX 파일을 만드는 데 씁니다.
+
+- lxml — BSD 3-Clause License (lxml dev team), libxml2·libxslt — MIT License
+  https://github.com/lxml/lxml
+
+- pywinrt (winrt-runtime, winrt-Windows.*) — MIT License (pywinrt contributors)
+  https://github.com/pywinrt/pywinrt
+  글자 인식(OCR)에서 Windows에 들어 있는 인식 기능(Windows.Media.Ocr)을 부르는 데 씁니다.
+  인식 기능 자체는 Windows의 일부이며 SkonPDF에 들어 있지 않습니다.
+
 - pywin32 — Python Software Foundation License
   https://github.com/mhammond/pywin32
 
