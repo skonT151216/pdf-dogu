@@ -42,6 +42,7 @@ jobs:
       - name: 한국어 글자 인식 기능 준비 (시험용)
         shell: pwsh
         continue-on-error: true
+        timeout-minutes: 15
         run: |
           Get-WindowsCapability -Online -Name "Language.OCR*" | Where-Object Name -like "*ko-KR*" | Format-List Name, State
           Add-WindowsCapability -Online -Name "Language.OCR~~~ko-KR~0.0.1.0"
