@@ -7,14 +7,14 @@ import sys
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QPoint, QRect, QRectF, Qt, QThread, Signal
+from PySide6.QtCore import QByteArray, QPoint, QRect, QRectF, QSettings, Qt, QThread, Signal
 from PySide6.QtGui import (QColor, QFont, QIcon, QPainter, QPen, QPixmap)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
-    QAbstractItemView, QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame,
+    QAbstractItemView, QApplication, QButtonGroup, QComboBox, QDialog, QFileDialog, QFrame,
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
     QProgressBar, QProgressDialog, QPushButton, QRadioButton, QScrollArea, QSpinBox,
-    QStackedWidget, QVBoxLayout, QWidget)
+    QStackedWidget, QTextBrowser, QVBoxLayout, QWidget)
 
 from . import __version__, core, hwp, updater
 
@@ -1166,16 +1166,14 @@ class MainWindow(QMainWindow):
                 QMessageBox.information(self, APP_NAME, f"지금 최신 버전({__version__})을 쓰고 있어요.")
             return
         self.ver_lbl.setText(f"버전 {__version__} → {info['version']} 있음")
-        notes = info["notes"][:600] or "개선 사항이 반영됐어요."
-        box = QMessageBox(self)
-        box.setWindowTitle("새 버전이 있어요")
-        box.setText(f"{APP_NAME} 새 버전 {info['version']}이 나왔어요. (지금 {__version__})\n\n"
-                    f"바뀐 점:\n{notes}\n\n지금 업데이트할까요? 설치가 끝나면 프로그램이 다시 열려요.")
-        yes = box.addButton("지금 업데이트", QMessageBox.AcceptRole)
-        box.addButton("나중에", QMessageBox.RejectRole)
-        box.exec()
-        if box.clickedButton() is yes:
+        settings = QSettings("SkonPDF", "SkonPDF")
+        # 자동 확인일 때는 같은 버전 안내를 한 번만 보여 준다(나중에/닫기를 누르면 다음 새 버전까지 조용히)
+        if not manual and settings.value("update/skip_version", "") == info["version"]:
+            return
+        if UpdateDialog(info, self).exec() == QDialog.Accepted:
             self._download(info)
+        else:
+            settings.setValue("update/skip_version", info["version"])
 
     def _download(self, info):
         dlg = QProgressDialog("새 버전을 내려받는 중…", "취소", 0, 1000, self)
@@ -1205,6 +1203,43 @@ class MainWindow(QMainWindow):
         t.done.connect(finished)
         self._threads.append(t)
         t.start()
+
+
+class UpdateDialog(QDialog):
+    """새 버전 안내 — 바뀐 점을 스크롤해서 읽을 수 있게 보여 준다."""
+
+    def __init__(self, info, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle("새 버전이 있어요")
+        self.setMinimumSize(460, 380)
+        v = QVBoxLayout(self)
+        v.setContentsMargins(20, 18, 20, 16)
+        v.setSpacing(10)
+        head = QLabel(f"<b>{APP_NAME} 새 버전 {info['version']}</b>이 나왔어요. (지금 {__version__})")
+        head.setWordWrap(True)
+        v.addWidget(head)
+        v.addWidget(QLabel("바뀐 점"))
+        notes = QTextBrowser()
+        notes.setOpenExternalLinks(True)
+        notes.setMarkdown(info.get("notes") or "개선 사항이 반영됐어요.")
+        v.addWidget(notes, 1)
+        tip = QLabel("설치가 끝나면 프로그램이 다시 열려요. '나중에'를 누르면 이 버전 안내는 다시 띄우지 않아요"
+                     " (왼쪽 아래 '업데이트 확인'으로 언제든 설치할 수 있어요).")
+        tip.setObjectName("muted")
+        tip.setWordWrap(True)
+        v.addWidget(tip)
+        row = QHBoxLayout()
+        row.addStretch()
+        later = QPushButton("나중에")
+        later.setObjectName("ghost")
+        later.clicked.connect(self.reject)
+        yes = QPushButton("지금 업데이트")
+        yes.setObjectName("primary")
+        yes.setDefault(True)
+        yes.clicked.connect(self.accept)
+        row.addWidget(later)
+        row.addWidget(yes)
+        v.addLayout(row)
 
 
 class CheckThread(QThread):
