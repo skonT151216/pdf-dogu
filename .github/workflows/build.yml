@@ -1,0 +1,70 @@
+name: 설치 파일 만들기
+
+on:
+  push:
+    tags: ["v*"]        # v1.0.0 처럼 태그를 올리면 릴리스까지 자동
+  workflow_dispatch:     # Actions 탭에서 'Run workflow'로 직접 실행
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: 패키지 설치
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt pyinstaller
+
+      - name: 한컴 보안모듈 받기 (한글 변환 시 '접근 허용' 창 방지)
+        shell: pwsh
+        continue-on-error: true
+        run: |
+          $url = "https://github.com/hancom-io/devcenter-archive/raw/feature/files/hwp-automation/%EB%B3%B4%EC%95%88%EB%AA%A8%EB%93%88%28Automation%29.zip"
+          Invoke-WebRequest $url -OutFile sec.zip
+          7z e sec.zip FilePathCheckerModuleExample.dll -ohwp_security -y
+          Get-ChildItem hwp_security
+
+      - name: 버전 정하기
+        id: ver
+        shell: pwsh
+        run: |
+          if ($env:GITHUB_REF -like "refs/tags/v*") { $v = $env:GITHUB_REF_NAME.TrimStart("v") }
+          else { $v = (python -c "import pdfdogu; print(pdfdogu.__version__)") }
+          "version=$v" >> $env:GITHUB_OUTPUT
+
+      - name: 프로그램 묶기 (PyInstaller)
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory hwp_security -Force | Out-Null
+          pyinstaller --noconfirm --clean --windowed --name PDFTool `
+            --icon assets/app.ico `
+            --add-data "assets;assets" `
+            --add-data "hwp_security;hwp_security" `
+            --hidden-import win32com.client --hidden-import pythoncom `
+            --exclude-module tkinter --exclude-module pkg_resources --exclude-module setuptools `
+            main.py
+
+      - name: 설치 파일 만들기 (Inno Setup)
+        shell: pwsh
+        run: |
+          choco install innosetup -y --no-progress
+          & "C:\Program Files (x86)\Inno Setup 6\ISCC.exe" "/DAppVersion=${{ steps.ver.outputs.version }}" installer.iss
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: PDFTool_Setup_${{ steps.ver.outputs.version }}
+          path: Output/*.exe
+
+      - name: 릴리스에 올리기 (태그일 때만)
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: Output/*.exe
