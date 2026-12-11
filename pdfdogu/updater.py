@@ -15,7 +15,7 @@ from . import __version__
 
 REPO = "skonT151216/pdf-dogu"
 API = f"https://api.github.com/repos/{REPO}/releases/latest"
-UA = {"User-Agent": f"PDFTool/{__version__}", "Accept": "application/vnd.github+json"}
+UA = {"User-Agent": f"SkonPDF/{__version__}", "Accept": "application/vnd.github+json"}
 
 
 def _ver(s: str) -> tuple[int, ...]:
@@ -46,7 +46,7 @@ def check() -> dict | None:
 
 def download(info: dict, progress: Callable[[int, int], None] | None = None,
              cancelled: Callable[[], bool] = lambda: False) -> Path:
-    dest = Path(tempfile.gettempdir()) / f"PDFTool_Setup_{info['version']}.exe"
+    dest = Path(tempfile.gettempdir()) / f"SkonPDF_Setup_{info['version']}.exe"
     part = dest.with_suffix(".part")
     req = urllib.request.Request(info["url"], headers={"User-Agent": UA["User-Agent"]})
     with urllib.request.urlopen(req, timeout=30, context=_ctx()) as r, open(part, "wb") as f:
@@ -71,7 +71,7 @@ def download(info: dict, progress: Callable[[int, int], None] | None = None,
 
 
 def run_installer(path: Path) -> None:
-    """설치 파일을 조용히 실행한다. 설치가 끝나면 설치 프로그램이 PDF 도구를 다시 띄운다."""
+    """설치 파일을 조용히 실행한다. 설치가 끝나면 설치 프로그램이 SkonPDF를 다시 띄운다."""
     args = [str(path), "/SILENT", "/SUPPRESSMSGBOXES", "/NORESTART", "/CLOSEAPPLICATIONS"]
     flags = 0
     if os.name == "nt":

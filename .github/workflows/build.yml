@@ -56,7 +56,7 @@ jobs:
         shell: pwsh
         run: |
           New-Item -ItemType Directory hwp_security -Force | Out-Null
-          pyinstaller --noconfirm --clean --windowed --name PDFTool `
+          pyinstaller --noconfirm --clean --windowed --name SkonPDF `
             --icon assets/app.ico `
             --add-data "assets;assets" `
             --add-data "hwp_security;hwp_security" `
@@ -72,7 +72,7 @@ jobs:
 
       - uses: actions/upload-artifact@v4
         with:
-          name: PDFTool_Setup_${{ steps.ver.outputs.version }}
+          name: SkonPDF_Setup_${{ steps.ver.outputs.version }}
           path: Output/*.exe
 
       - name: 릴리스에 올리기 (자동 업데이트 배포)
@@ -80,7 +80,7 @@ jobs:
         uses: softprops/action-gh-release@v2
         with:
           tag_name: v${{ steps.ver.outputs.version }}
-          name: PDF 도구 ${{ steps.ver.outputs.version }}
+          name: SkonPDF ${{ steps.ver.outputs.version }}
           body: ${{ github.event.inputs.notes || '개선 사항이 반영됐어요.' }}
           files: Output/*.exe
           make_latest: true

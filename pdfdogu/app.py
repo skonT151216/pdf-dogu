@@ -1,4 +1,4 @@
-"""PDF 도구 — 화면(PySide6)."""
+"""SkonPDF — 화면(PySide6)."""
 from __future__ import annotations
 
 import os
@@ -18,7 +18,7 @@ from PySide6.QtWidgets import (
 
 from . import __version__, core, hwp, updater
 
-APP_NAME = "PDF 도구"
+APP_NAME = "SkonPDF"
 PINK = "#ec4899"
 PINK_DARK = "#db2777"
 INK = "#334155"
@@ -1144,7 +1144,7 @@ class MainWindow(QMainWindow):
         notes = info["notes"][:600] or "개선 사항이 반영됐어요."
         box = QMessageBox(self)
         box.setWindowTitle("새 버전이 있어요")
-        box.setText(f"PDF 도구 새 버전 {info['version']}이 나왔어요. (지금 {__version__})\n\n"
+        box.setText(f"{APP_NAME} 새 버전 {info['version']}이 나왔어요. (지금 {__version__})\n\n"
                     f"바뀐 점:\n{notes}\n\n지금 업데이트할까요? 설치가 끝나면 프로그램이 다시 열려요.")
         yes = box.addButton("지금 업데이트", QMessageBox.AcceptRole)
         box.addButton("나중에", QMessageBox.RejectRole)
