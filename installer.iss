@@ -25,6 +25,8 @@ UninstallDisplayIcon={app}\PDFTool.exe
 Compression=lzma2/max
 SolidCompression=yes
 WizardStyle=modern
+CloseApplications=yes
+RestartApplications=no
 
 [Languages]
 Name: "korean"; MessagesFile: "compiler:Languages\Korean.isl"
@@ -48,3 +50,5 @@ Root: HKCU; Subkey: "Software\HNC\HwpAutomation\Modules"; ValueType: string; \
 
 [Run]
 Filename: "{app}\PDFTool.exe"; Description: "PDF 도구 실행"; Flags: nowait postinstall skipifsilent
+; 자동 업데이트(조용한 설치) 후에는 프로그램을 다시 띄운다
+Filename: "{app}\PDFTool.exe"; Flags: nowait; Check: WizardSilent

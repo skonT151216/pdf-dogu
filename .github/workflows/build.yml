@@ -3,7 +3,14 @@ name: 설치 파일 만들기
 on:
   push:
     tags: ["v*"]        # v1.0.0 처럼 태그를 올리면 릴리스까지 자동
-  workflow_dispatch:     # Actions 탭에서 'Run workflow'로 직접 실행
+  workflow_dispatch:     # Actions 탭 → 'Run workflow'에서 버전을 적고 실행
+    inputs:
+      version:
+        description: "새 버전 번호 (예: 1.0.2) — 적으면 릴리스까지 올라가 선생님들 프로그램이 자동 업데이트됩니다. 비우면 시험 빌드만."
+        required: false
+      notes:
+        description: "바뀐 점 (업데이트 안내 창에 보입니다)"
+        required: false
 
 permissions:
   contents: write
@@ -36,9 +43,14 @@ jobs:
         id: ver
         shell: pwsh
         run: |
-          if ($env:GITHUB_REF -like "refs/tags/v*") { $v = $env:GITHUB_REF_NAME.TrimStart("v") }
-          else { $v = (python -c "import pdfdogu; print(pdfdogu.__version__)") }
+          $inputVer = "${{ github.event.inputs.version }}".Trim().TrimStart("v")
+          if ($env:GITHUB_REF -like "refs/tags/v*") { $v = $env:GITHUB_REF_NAME.TrimStart("v"); $rel = "true" }
+          elseif ($inputVer) { $v = $inputVer; $rel = "true" }
+          else { $v = (python -c "import pdfdogu; print(pdfdogu.__version__)"); $rel = "false" }
+          # 프로그램 안의 버전도 같은 번호로 맞춘다(업데이트 비교에 쓰임)
+          Set-Content -Path pdfdogu/__init__.py -Value "__version__ = `"$v`"" -Encoding utf8
           "version=$v" >> $env:GITHUB_OUTPUT
+          "release=$rel" >> $env:GITHUB_OUTPUT
 
       - name: 프로그램 묶기 (PyInstaller)
         shell: pwsh
@@ -63,8 +75,12 @@ jobs:
           name: PDFTool_Setup_${{ steps.ver.outputs.version }}
           path: Output/*.exe
 
-      - name: 릴리스에 올리기 (태그일 때만)
-        if: startsWith(github.ref, 'refs/tags/v')
+      - name: 릴리스에 올리기 (자동 업데이트 배포)
+        if: steps.ver.outputs.release == 'true'
         uses: softprops/action-gh-release@v2
         with:
+          tag_name: v${{ steps.ver.outputs.version }}
+          name: PDF 도구 ${{ steps.ver.outputs.version }}
+          body: ${{ github.event.inputs.notes || '개선 사항이 반영됐어요.' }}
           files: Output/*.exe
+          make_latest: true

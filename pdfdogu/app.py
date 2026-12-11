@@ -13,10 +13,10 @@ from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QComboBox, QFileDialog, QFrame,
     QHBoxLayout, QLabel, QLineEdit, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
-    QProgressBar, QPushButton, QRadioButton, QScrollArea, QSpinBox,
+    QProgressBar, QProgressDialog, QPushButton, QRadioButton, QScrollArea, QSpinBox,
     QStackedWidget, QVBoxLayout, QWidget)
 
-from . import __version__, core, hwp
+from . import __version__, core, hwp, updater
 
 APP_NAME = "PDF 도구"
 PINK = "#ec4899"
@@ -1094,6 +1094,18 @@ class MainWindow(QMainWindow):
         nv.setSpacing(3)
         nav_scroll.setWidget(nav_body)
         sv.addWidget(nav_scroll, 1)
+        foot = QHBoxLayout()
+        foot.setContentsMargins(8, 6, 4, 0)
+        self.ver_lbl = QLabel(f"버전 {__version__}")
+        self.ver_lbl.setObjectName("muted")
+        upd = QPushButton("업데이트 확인")
+        upd.setObjectName("small")
+        upd.setCursor(Qt.PointingHandCursor)
+        upd.clicked.connect(lambda: self.check_update(manual=True))
+        foot.addWidget(self.ver_lbl)
+        foot.addStretch()
+        foot.addWidget(upd)
+        sv.addLayout(foot)
 
         self.stack = QStackedWidget()
         group = QButtonGroup(self)
@@ -1110,6 +1122,94 @@ class MainWindow(QMainWindow):
         h.addWidget(side)
         h.addWidget(self.stack, 1)
         _tidy_spinboxes(self)
+        self._threads = []
+
+    # ── 자동 업데이트 ──
+    def check_update(self, manual: bool = False):
+        t = CheckThread()
+        t.result.connect(lambda info, err: self._on_checked(info, err, manual))
+        self._threads.append(t)
+        t.start()
+
+    def _on_checked(self, info, err, manual):
+        if err:
+            if manual:
+                QMessageBox.warning(self, APP_NAME, f"업데이트를 확인하지 못했어요. 인터넷 연결을 확인해 주세요.\n\n({err})")
+            return
+        if not info:
+            if manual:
+                QMessageBox.information(self, APP_NAME, f"지금 최신 버전({__version__})을 쓰고 있어요.")
+            return
+        self.ver_lbl.setText(f"버전 {__version__} → {info['version']} 있음")
+        notes = info["notes"][:600] or "개선 사항이 반영됐어요."
+        box = QMessageBox(self)
+        box.setWindowTitle("새 버전이 있어요")
+        box.setText(f"PDF 도구 새 버전 {info['version']}이 나왔어요. (지금 {__version__})\n\n"
+                    f"바뀐 점:\n{notes}\n\n지금 업데이트할까요? 설치가 끝나면 프로그램이 다시 열려요.")
+        yes = box.addButton("지금 업데이트", QMessageBox.AcceptRole)
+        box.addButton("나중에", QMessageBox.RejectRole)
+        box.exec()
+        if box.clickedButton() is yes:
+            self._download(info)
+
+    def _download(self, info):
+        dlg = QProgressDialog("새 버전을 내려받는 중…", "취소", 0, 1000, self)
+        dlg.setWindowTitle(APP_NAME)
+        dlg.setWindowModality(Qt.WindowModal)
+        dlg.setMinimumDuration(0)
+        dlg.setValue(0)
+        t = DownloadThread(info)
+        t.progress.connect(lambda d, tot: (dlg.setValue(int(d / tot * 1000)) if tot else None,
+                                           dlg.setLabelText(f"새 버전을 내려받는 중… {core.human_size(d)}"
+                                                            + (f" / {core.human_size(tot)}" if tot else ""))))
+        dlg.canceled.connect(t.cancel)
+
+        def finished(path, err):
+            dlg.close()
+            if err:
+                if not t.cancelled:
+                    QMessageBox.warning(self, APP_NAME, f"내려받지 못했어요: {err}")
+                return
+            try:
+                updater.run_installer(path)
+            except Exception as e:
+                QMessageBox.warning(self, APP_NAME, f"설치 프로그램을 실행하지 못했어요: {e}")
+                return
+            QApplication.quit()
+
+        t.done.connect(finished)
+        self._threads.append(t)
+        t.start()
+
+
+class CheckThread(QThread):
+    result = Signal(object, object)
+
+    def run(self):
+        try:
+            self.result.emit(updater.check(), None)
+        except Exception as e:
+            self.result.emit(None, str(e))
+
+
+class DownloadThread(QThread):
+    progress = Signal(int, int)
+    done = Signal(object, object)
+
+    def __init__(self, info):
+        super().__init__()
+        self.info = info
+        self.cancelled = False
+
+    def cancel(self):
+        self.cancelled = True
+
+    def run(self):
+        try:
+            p = updater.download(self.info, lambda d, t: self.progress.emit(d, t), lambda: self.cancelled)
+            self.done.emit(p, None)
+        except Exception as e:
+            self.done.emit(None, str(e))
 
 
 def main():
@@ -1130,4 +1230,6 @@ def main():
         app.setWindowIcon(QIcon(str(ico)))
     w = MainWindow()
     w.show()
+    if getattr(sys, "frozen", False):  # 설치된 프로그램에서만 시작할 때 자동 확인
+        w.check_update(manual=False)
     sys.exit(app.exec())
