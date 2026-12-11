@@ -19,6 +19,9 @@ from PySide6.QtWidgets import (
 from . import __version__, core, hwp, updater
 
 APP_NAME = "SkonPDF"
+COPYRIGHT = "© 2026 SkonPDF"
+FREE_USE = "학교 선생님들을 위해 만들었으며, 누구나 자유롭게 사용할 수 있습니다."
+SOURCE_URL = "https://github.com/skonT151216/pdf-dogu"
 PINK = "#ec4899"
 PINK_DARK = "#db2777"
 INK = "#334155"
@@ -1022,6 +1025,7 @@ QPushButton#nav:checked {{ background: {PINK}; border: 3px solid #2563eb; }}
 #body {{ background: #fff7fb; }}
 #h1 {{ font-size: 26px; font-weight: 800; color: #0f172a; }}
 #muted {{ color: {MUTED}; font-size: 13px; }}
+#copyright {{ color: {MUTED}; font-size: 11px; }}
 #card {{ background: #ffffff; border: 1px solid #f3dbe8; border-radius: 16px; }}
 #cardTitle {{ font-size: 15px; font-weight: 800; color: #0f172a; }}
 #notice {{ background: #eff6ff; border: 1px solid #bfdbfe; border-radius: 12px; }}
@@ -1106,6 +1110,12 @@ class MainWindow(QMainWindow):
         foot.addStretch()
         foot.addWidget(upd)
         sv.addLayout(foot)
+        cr = QLabel(f"{COPYRIGHT}<br>{FREE_USE} <a href='#about'>정보</a>")
+        cr.setObjectName("copyright")
+        cr.setWordWrap(True)
+        cr.setContentsMargins(8, 4, 4, 0)
+        cr.linkActivated.connect(lambda _=None: self.show_about())
+        sv.addWidget(cr)
 
         self.stack = QStackedWidget()
         group = QButtonGroup(self)
@@ -1123,6 +1133,21 @@ class MainWindow(QMainWindow):
         h.addWidget(self.stack, 1)
         _tidy_spinboxes(self)
         self._threads = []
+
+    def show_about(self):
+        box = QMessageBox(self)
+        box.setWindowTitle(f"{APP_NAME} 정보")
+        box.setTextFormat(Qt.RichText)
+        box.setText(
+            f"<b>{APP_NAME}</b> 버전 {__version__}<br><br>"
+            f"{COPYRIGHT}<br>{FREE_USE}<br>"
+            "복사·수정·다른 분께 나눠 드리기도 자유롭습니다. (MIT 라이선스)<br><br>"
+            "함께 들어 있는 오픈소스: PyMuPDF(AGPL v3), Qt·PySide6(LGPL v3), "
+            "Pillow(MIT-CMU), pywin32·Python(PSF).<br>"
+            "자세한 내용은 설치 폴더의 THIRD_PARTY_NOTICES.txt에 있어요.<br><br>"
+            f"소스 코드: <a href='{SOURCE_URL}'>{SOURCE_URL}</a>")
+        box.setTextInteractionFlags(Qt.TextBrowserInteraction)
+        box.exec()
 
     # ── 자동 업데이트 ──
     def check_update(self, manual: bool = False):

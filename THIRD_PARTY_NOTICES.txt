@@ -1,0 +1,29 @@
+﻿SkonPDF — 함께 들어 있는 프로그램의 라이선스 (Third-party notices)
+====================================================================
+
+SkonPDF 자체 코드는 MIT 라이선스입니다(LICENSE.txt). 설치 파일에는 아래 오픈소스
+프로그램이 함께 들어 있으며, 각각 자기 라이선스를 따릅니다.
+
+- PyMuPDF / MuPDF — GNU AGPL v3.0 (Artifex Software)
+  https://github.com/pymupdf/PyMuPDF
+  AGPL 조건에 따라 SkonPDF 전체 소스 코드를 공개 저장소에서 받을 수 있습니다:
+  https://github.com/skonT151216/pdf-dogu
+
+- PySide6 / Qt 6 — GNU LGPL v3.0 (The Qt Company)
+  https://www.qt.io/qt-for-python
+  Qt 라이브러리는 설치 폴더의 _internal\PySide6 안에 별도 파일(DLL)로 들어 있어
+  다른 버전으로 바꿔 끼울 수 있습니다.
+
+- Pillow — MIT-CMU (HPND) 라이선스 (Jeffrey A. Clark and contributors)
+  https://github.com/python-pillow/Pillow
+
+- pywin32 — Python Software Foundation License
+  https://github.com/mhammond/pywin32
+
+- Python — Python Software Foundation License
+  https://www.python.org/
+
+- 한컴 자동화 보안모듈(FilePathCheckerModuleExample.dll) — 한글과컴퓨터 개발자센터 배포본
+  https://github.com/hancom-io/devcenter-archive
+
+각 라이선스 원문은 위 주소에서 볼 수 있습니다.

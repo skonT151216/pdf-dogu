@@ -1,0 +1,10 @@
+﻿SkonPDF
+
+© 2026 SkonPDF
+학교 선생님들을 위해 만들었으며, 누구나 자유롭게 사용할 수 있습니다.
+(복사·수정·다른 분께 나눠 드리기도 자유롭습니다. MIT 라이선스)
+
+- 파일을 인터넷에 올리지 않고 이 PC 안에서만 처리합니다.
+- 함께 들어 있는 오픈소스 프로그램(PyMuPDF, Qt 등)의 라이선스는
+  설치 폴더의 THIRD_PARTY_NOTICES.txt에 있습니다.
+- 소스 코드: https://github.com/skonT151216/pdf-dogu

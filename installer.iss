@@ -11,6 +11,9 @@ AppId={{7B6C2E1A-4F3D-4C8E-9A51-2D7E3B9C6F10}
 AppName=SkonPDF
 AppVersion={#AppVersion}
 AppPublisher=선학중학교
+AppCopyright=© 2026 SkonPDF · 학교 선생님들을 위해 만들었으며, 누구나 자유롭게 사용할 수 있습니다.
+; 설치 첫 화면에 저작권·자유 이용 안내를 보여 준다(동의 버튼 없이 "다음"만)
+InfoBeforeFile=installer_info.txt
 DefaultDirName={autopf}\SkonPDF
 DefaultGroupName=SkonPDF
 ; 예전 시작 메뉴 폴더("PDF 도구")를 다시 쓰지 않고 새 이름 폴더를 만든다(예전 것은 아래 InstallDelete가 지움)
@@ -39,6 +42,8 @@ Name: "desktopicon"; Description: "바탕 화면에 바로가기 만들기"; Gro
 
 [Files]
 Source: "dist\SkonPDF\*"; DestDir: "{app}"; Flags: ignoreversion recursesubdirs createallsubdirs
+Source: "LICENSE"; DestDir: "{app}"; DestName: "LICENSE.txt"; Flags: ignoreversion
+Source: "THIRD_PARTY_NOTICES.txt"; DestDir: "{app}"; Flags: ignoreversion
 
 [InstallDelete]
 ; "PDF 도구"(PDFTool) 시절에 설치된 실행 파일과 바로가기를 지운다 — 옛 바로가기로 옛 버전이 켜지지 않게
