@@ -1306,7 +1306,8 @@ class RedactEditor(QWidget):
     changed = Signal()
     ZOOMS = (0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0)
 
-    def __init__(self, boxes: dict, view_height: int = 760, big_button: bool = True):
+    def __init__(self, boxes: dict, view_height: int = 760, big_button: bool = True,
+                 canvas_cls=None, box_buttons: bool = True, hint_text: str | None = None):
         super().__init__()
         self.boxes = boxes
         self.src: str | None = None
@@ -1348,8 +1349,10 @@ class RedactEditor(QWidget):
         bar2.setSpacing(6)
         if not big_button:
             bar.addSpacing(12)
-        btn("상자 취소", self.undo, "이 쪽에 마지막으로 그린 상자를 지웁니다", bar2)
-        btn("이 쪽 상자 지우기", self.clear_page, row=bar2)
+        self.bar2 = bar2
+        if box_buttons:
+            btn("상자 취소", self.undo, "이 쪽에 마지막으로 그린 상자를 지웁니다", bar2)
+            btn("이 쪽 상자 지우기", self.clear_page, row=bar2)
         bar.addStretch()
         if big_button:
             bar2.addStretch()
@@ -1367,13 +1370,13 @@ class RedactEditor(QWidget):
         self.scroll.setObjectName("canvasScroll")
         self.scroll.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
         self.scroll.setMinimumHeight(view_height)
-        self.canvas = RedactCanvas()
+        self.canvas = (canvas_cls or RedactCanvas)()
         self.canvas.changed.connect(self._canvas_changed)
         self.canvas.zoom_wheel.connect(self.step_zoom)
         self.scroll.setWidget(self.canvas)
         v.addWidget(self.scroll, 1)
-        self.info = hint("가릴 곳을 마우스로 끌어 상자를 그리세요. 잘못 그린 상자는 그 위에서 오른쪽 단추를 누르면 지워져요. "
-                         "Ctrl을 누른 채 휠을 굴리면 확대·축소돼요.")
+        self.info = hint(hint_text or ("가릴 곳을 마우스로 끌어 상자를 그리세요. 잘못 그린 상자는 그 위에서 오른쪽 단추를 누르면 "
+                                       "지워져요. Ctrl을 누른 채 휠을 굴리면 확대·축소돼요."))
         v.addWidget(self.info)
 
     # ── 파일·쪽 ──
@@ -1460,6 +1463,80 @@ class RedactEditor(QWidget):
         self.canvas.boxes.clear()
         self.canvas.update()
         self.changed.emit()
+
+
+class PickCanvas(RedactCanvas):
+    """끌어서 고른 영역 하나와, 그 안에서 실제로 옮겨질 글자 자리를 파랗게 보여 준다."""
+
+    def __init__(self):
+        super().__init__()
+        self.setCursor(Qt.IBeamCursor)
+        self.marks: list = []
+
+    def mousePressEvent(self, e):
+        if self.pm and e.button() == Qt.LeftButton:
+            self._drag = self._cur = e.position().toPoint()
+
+    def mouseMoveEvent(self, e):
+        if self._drag:
+            self._cur = e.position().toPoint()
+            self.update()
+
+    def mouseReleaseEvent(self, e):
+        if self._drag and e.button() == Qt.LeftButton:
+            r = QRect(self._drag, e.position().toPoint()).normalized()
+            self._drag = self._cur = None
+            if r.width() >= 4 and r.height() >= 3:
+                self.boxes[:] = [self._frac(r)]
+                self.changed.emit()
+            self.update()
+
+    def paintEvent(self, e):
+        p = QPainter(self)
+        if not self.pm:
+            p.end()
+            return
+        p.drawPixmap(0, 0, self.pm)
+        w, h = self.width(), self.height()
+        for x0, y0, x1, y1 in self.marks:
+            p.fillRect(QRectF(x0 * w, y0 * h, (x1 - x0) * w, (y1 - y0) * h), QColor(59, 130, 246, 70))
+        for x0, y0, x1, y1 in self.boxes:
+            p.setPen(QPen(QColor(PINK), 1.5, Qt.DashLine))
+            p.drawRect(QRectF(x0 * w, y0 * h, (x1 - x0) * w, (y1 - y0) * h))
+        if self._drag and self._cur:
+            r = QRect(self._drag, self._cur).normalized()
+            p.fillRect(r, QColor(59, 130, 246, 45))
+            p.setPen(QPen(QColor("#3b82f6"), 1.5))
+            p.drawRect(r)
+        p.end()
+
+
+class PickEditor(RedactEditor):
+    """PDF를 보며 끌어서 옮길 부분을 고르는 화면. picked(쪽 번호, 비율 상자)를 보낸다."""
+    picked = Signal(int, tuple)
+
+    def __init__(self, view_height: int = 620):
+        self._sel: dict = {}
+        super().__init__(self._sel, view_height=view_height, big_button=False, canvas_cls=PickCanvas,
+                         box_buttons=False,
+                         hint_text="옮길 부분을 마우스로 끌어 고르세요. 파랗게 칠해진 글자가 정리되어 아래 미리보기에 나오고 "
+                                   "바로 복사돼요. Ctrl을 누른 채 휠을 굴리면 확대·축소, PageUp·PageDown으로 쪽을 넘겨요.")
+
+    def _canvas_changed(self):
+        if self.canvas.boxes:
+            self.picked.emit(self.pno, tuple(self.canvas.boxes[-1]))
+
+    def refresh(self):
+        old = self.canvas.boxes
+        super().refresh()
+        if self.canvas.boxes is not old:  # 쪽이 바뀌면 칠한 자리를 지운다
+            self.canvas.marks = []
+            self.canvas.boxes.clear()
+            self.canvas.update()
+
+    def set_marks(self, marks):
+        self.canvas.marks = list(marks)
+        self.canvas.update()
 
 
 class RedactDialog(QDialog):
@@ -1798,7 +1875,7 @@ class OcrPage(ToolPage):
 
 class PastePage(ToolPage):
     title, desc = ("한글에 붙여넣기", "PDF 글자를 한글(HWP)에 붙였을 때 줄이 끊기거나 띄어쓰기·서식이 깨지지 않도록 정리합니다. "
-                   "문장 중간에서 끊긴 줄은 이어 붙이고, 머리말·쪽 번호는 빼고, 표는 표로 살려요.")
+                   "PDF를 보면서 필요한 부분만 끌어 골라 복사하거나, 문서 전체를 한꺼번에 정리할 수 있어요.")
 
     def run_label(self):
         return "텍스트 만들기"
@@ -1810,7 +1887,29 @@ class PastePage(ToolPage):
         v.addWidget(hint("글자를 고를 수 있는 PDF라면 바로 쓸 수 있어요. 스캔한 PDF는 먼저 '글자 인식(OCR)'을 해 주세요."))
         self.v.addWidget(c)
 
-        c, v = card("2. 설정")
+        c, v = card("2. PDF 보면서 골라 복사하기")
+        self.picker = PickEditor()
+        self.picker.picked.connect(self._picked)
+        v.addWidget(self.picker)
+        row = QHBoxLayout()
+        self.append = QCheckBox("이어 붙이기 (여러 군데를 골라 차례로 모으기)")
+        row.addWidget(self.append)
+        row.addStretch()
+        for label, fn in [("이 쪽 전체 고르기", self._pick_page), ("크게 보기", self._open_big)]:
+            b = QPushButton(label)
+            b.setObjectName("ghost")
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        v.addLayout(row)
+        self.pick_msg = QLabel("")
+        self.pick_msg.setObjectName("okmsg")
+        self.pick_msg.setWordWrap(True)
+        v.addWidget(self.pick_msg)
+        self.v.addWidget(c)
+        self.files.changed.connect(lambda: self.picker.set_file(self.files.current()))
+
+        c, v = card("3. 설정 (문서 전체를 한꺼번에 정리할 때)")
         self.pages = page_field()
         v.addLayout(form_row("페이지", self.pages))
         self.tables = QCheckBox("선으로 그린 표는 표로 살리기")
@@ -1821,10 +1920,11 @@ class PastePage(ToolPage):
         v.addWidget(self.heads)
         self.v.addWidget(c)
 
-        c, v = card("3. 미리보기 (고칠 수 있어요)")
+        c, v = card("4. 미리보기 (고칠 수 있어요)")
         self.preview = QPlainTextEdit()
         self.preview.setObjectName("preview")
-        self.preview.setPlaceholderText("'텍스트 만들기'를 누르면 여기에 정리된 글이 나와요. 필요하면 직접 고친 뒤 복사하거나 저장하세요.")
+        self.preview.setPlaceholderText("위 PDF에서 끌어 고르거나 '텍스트 만들기'를 누르면 여기에 정리된 글이 나와요. "
+                                        "필요하면 직접 고친 뒤 복사하거나 저장하세요.")
         self.preview.setMinimumHeight(320)
         v.addWidget(self.preview)
         row = QHBoxLayout()
@@ -1848,7 +1948,76 @@ class PastePage(ToolPage):
         self.files.clear()
         self.files.add([path])
         self.preview.clear()
-        self.status.setText("'텍스트 만들기'를 누르세요.")
+        self.status.setText("PDF에서 옮길 부분을 끌어 고르거나 '텍스트 만들기'를 누르세요.")
+
+    def _picked(self, pno: int, frac: tuple):
+        f = self.files.current()
+        if not f:
+            return
+        try:
+            blocks, marks = pastetext.extract_region(f, pno, frac, tables=self.tables.isChecked())
+        except Exception as e:
+            QMessageBox.warning(self, APP_NAME, f"글자를 꺼내지 못했어요: {e}")
+            return
+        for ed in self._editors():
+            if ed.src == f and ed.pno == pno:
+                ed.set_marks(marks)
+        text = pastetext.to_text(blocks)
+        if not text.strip():
+            msg = "고른 곳에서 글자를 찾지 못했어요. 스캔한 PDF라면 먼저 '글자 인식(OCR)'을 해 주세요."
+            self.status.setText(msg)
+            self.pick_msg.setText(msg)
+            return
+        old = self.preview.toPlainText().rstrip()
+        self.preview.setPlainText(old + "\n" + text if self.append.isChecked() and old else text)
+        self._copy(quiet=True)
+        n = len(text)
+        msg = (f"고른 부분({n:,}자)을 복사했어요. 한글에서 Ctrl+V로 붙이면 됩니다."
+               + (" 이어 붙이기가 켜져 있어 모은 글 전체가 복사돼요." if self.append.isChecked() and old else ""))
+        self.status.setText(msg)
+        self.pick_msg.setText("✓ " + msg)
+        if getattr(self, "_big", None) is not None:
+            self._big.msg.setText(msg)
+
+    def _editors(self):
+        eds = [self.picker]
+        if getattr(self, "_big", None) is not None:
+            eds.append(self._big.picker)
+        return eds
+
+    def _pick_page(self):
+        if self.picker.src and self.picker.n:
+            self.picker.canvas.boxes[:] = [(0.0, 0.0, 1.0, 1.0)]
+            self.picker.canvas.update()
+            self._picked(self.picker.pno, (0.0, 0.0, 1.0, 1.0))
+
+    def _open_big(self):
+        f = self.files.current()
+        if not f:
+            QMessageBox.information(self, APP_NAME, "먼저 PDF를 골라 주세요.")
+            return
+        self._big = dlg = QDialog(self)
+        dlg.setWindowTitle(f"{APP_NAME} — 크게 보고 골라 복사하기")
+        dlg.setStyleSheet("QDialog { background: #fff7fb; }")
+        lay = QVBoxLayout(dlg)
+        lay.setContentsMargins(18, 14, 18, 14)
+        dlg.picker = PickEditor(view_height=400)
+        dlg.picker.picked.connect(self._picked)
+        lay.addWidget(dlg.picker, 1)
+        row = QHBoxLayout()
+        dlg.msg = QLabel("")
+        dlg.msg.setObjectName("muted")
+        row.addWidget(dlg.msg, 1)
+        done = QPushButton("닫기")
+        done.setObjectName("primary")
+        done.clicked.connect(dlg.accept)
+        row.addWidget(done)
+        lay.addLayout(row)
+        dlg.picker.set_file(f)
+        dlg.picker.go(self.picker.pno)
+        dlg.showMaximized()
+        dlg.exec()
+        self._big = None
 
     def _stats(self):
         t = self.preview.toPlainText()
@@ -1876,13 +2045,14 @@ class PastePage(ToolPage):
     def summary(self, outs):
         return ""
 
-    def _copy(self):
+    def _copy(self, quiet: bool = False):
         t = self.preview.toPlainText().strip()
         if not t:
-            QMessageBox.information(self, APP_NAME, "먼저 '텍스트 만들기'를 눌러 주세요.")
+            QMessageBox.information(self, APP_NAME, "먼저 PDF에서 끌어 고르거나 '텍스트 만들기'를 눌러 주세요.")
             return
         QApplication.clipboard().setText(t.replace("\n", "\r\n") if os.name == "nt" else t)
-        self.status.setText("복사했어요. 한글에서 Ctrl+V로 붙이면 됩니다.")
+        if not quiet:
+            self.status.setText("복사했어요. 한글에서 Ctrl+V로 붙이면 됩니다.")
 
     def _save(self, fmt):
         t = self.preview.toPlainText().strip()
@@ -1956,6 +2126,7 @@ QPushButton#nav:checked {{ background: {PINK}; border: 3px solid #2563eb; }}
 #thumbs {{ border: 1px solid #f1e3ea; border-radius: 12px; background: #f8fafc; padding: 6px; }}
 #thumbs::item {{ border-radius: 8px; padding: 4px; color: {INK}; }}
 #thumbs::item:selected {{ background: #fce7f3; color: #831843; border: 2px solid {PINK}; }}
+#okmsg {{ color: #047857; font-size: 13px; }}
 #preview {{ background: white; border: 1px solid #e2e8f0; border-radius: 10px; padding: 8px; font-size: 14px; }}
 QCheckBox {{ spacing: 6px; }}
 #canvasScroll {{ background: #e2e8f0; border: 1px solid #cbd5e1; border-radius: 12px; }}

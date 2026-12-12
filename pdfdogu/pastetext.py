@@ -152,7 +152,8 @@ def _undouble(s: str) -> str:
     return " ".join(out)
 
 
-def _page_lines(page: fitz.Page, skip: Sequence[fitz.Rect] = (), raw_words=None) -> list[Line]:
+def _page_lines(page: fitz.Page, skip: Sequence[fitz.Rect] = (), raw_words=None,
+                clip: fitz.Rect | None = None) -> list[Line]:
     rm = page.rotation_matrix
     words = []
     if raw_words is None:
@@ -161,6 +162,8 @@ def _page_lines(page: fitz.Page, skip: Sequence[fitz.Rect] = (), raw_words=None)
         r = fitz.Rect(x0, y0, x1, y1) * rm
         r.normalize()
         if not w.strip() or r.is_empty:
+            continue
+        if clip is not None and not clip.contains(fitz.Point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2)):
             continue
         if any(fitz.Rect(r).intersect(s).get_area() > 0.5 * r.get_area() for s in skip):
             continue
@@ -318,6 +321,63 @@ def _tables(page: fitz.Page, doubled: bool = False):
 
 # ──────────────────────────────── 전체 흐름 ────────────────────────────────
 
+def _fix_doubled_punct(lines: list[Line]) -> None:
+    """두 겹 글자 쪽: 살짝 어긋나 남은 문장부호 한 겹을 걷어 낸다."""
+    for ln in lines:
+        ln.text = re.sub(r"(?<!\.)\.\.(?!\.)", ".", ln.text.replace(",,", ","))
+        ln.text = re.sub(r"([.,!?]) \1(?=\s|$)", r"\1", ln.text)
+
+
+def _assemble(lines: list[Line], tabs, lay: dict) -> list[Block]:
+    """표 위치를 기준으로 문단을 나눠서 표가 제자리에 들어가게 한다."""
+    blocks: list[Block] = []
+    rest = lines
+    for r, rows in sorted(tabs, key=lambda t: t[0].y0):
+        before = [l for l in rest if l.rect.y1 <= r.y0 + 2]
+        rest = [l for l in rest if l.rect.y1 > r.y0 + 2]
+        blocks += _paragraphs(before, lay)
+        blocks.append(Block("table", rows=rows))
+    blocks += _paragraphs(rest, lay)
+    return blocks
+
+
+def extract_region(src, pno: int, frac, tables: bool = True):
+    """보이는 쪽에서 비율 상자 frac=(x0, y0, x1, y1)로 고른 부분만 정리한다.
+
+    (블록 목록, 고른 낱말 상자들의 비율 좌표 목록)을 돌려준다."""
+    doc = _open(src)
+    try:
+        page = doc[pno]
+        W, H = page.rect.width, page.rect.height
+        clip = fitz.Rect(frac[0] * W, frac[1] * H, frac[2] * W, frac[3] * H)
+        raw_words, ratio = _page_words(page)
+        tabs = []
+        if tables:
+            for r, rows in _tables(page, ratio > 0.2):
+                inter = fitz.Rect(r) & clip
+                if not inter.is_empty and inter.get_area() > 0.6 * r.get_area():
+                    tabs.append((r, rows))
+        lines = _page_lines(page, [r for r, _ in tabs], raw_words, clip=clip)
+        if ratio > 0.2:
+            _fix_doubled_punct(lines)
+        if frac[0] <= 0.01 and frac[1] <= 0.01 and frac[2] >= 0.99 and frac[3] >= 0.99:
+            # 쪽 전체를 고르면 쪽 번호만 있는 줄은 뺀다
+            lines = [l for l in lines if not re.fullmatch(r"[\s\-–—(]*\d{1,4}[\s\-–—)]*(/\s*\d+)?\s*(쪽|페이지)?", l.text)]
+        rm = page.rotation_matrix
+        marks = []
+        for x0, y0, x1, y1, w in raw_words:
+            r = fitz.Rect(x0, y0, x1, y1) * rm
+            r.normalize()
+            if w.strip() and clip.contains(fitz.Point((r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2)):
+                marks.append((r.x0 / W, r.y0 / H, r.x1 / W, r.y1 / H))
+        for r, _ in tabs:
+            marks.append((r.x0 / W, r.y0 / H, r.x1 / W, r.y1 / H))
+    finally:
+        doc.close()
+    blocks = _assemble(lines, tabs, _layout(lines)) if (lines or tabs) else []
+    return [b for b in blocks if b.kind == "table" or b.text], marks
+
+
 def extract_blocks(src, pages: str = "", tables: bool = True, drop_headers: bool = True,
                    progress: Progress = None) -> list[Block]:
     doc = _open(src)
@@ -329,10 +389,8 @@ def extract_blocks(src, pages: str = "", tables: bool = True, drop_headers: bool
         raw_words, dup_ratio = _page_words(page)
         tabs = _tables(page, dup_ratio > 0.2) if tables else []
         lines = _page_lines(page, [r for r, _ in tabs], raw_words)
-        if dup_ratio > 0.2:  # 두 겹 글자 쪽: 살짝 어긋나 남은 문장부호 한 겹을 걷어 낸다
-            for ln in lines:
-                ln.text = re.sub(r"(?<!\.)\.\.(?!\.)", ".", ln.text.replace(",,", ","))
-                ln.text = re.sub(r"([.,!?]) \1(?=\s|$)", r"\1", ln.text)
+        if dup_ratio > 0.2:
+            _fix_doubled_punct(lines)
         per_page.append(lines)
         heights.append(page.rect.height)
         tabs_pp.append(tabs)
@@ -345,15 +403,7 @@ def extract_blocks(src, pages: str = "", tables: bool = True, drop_headers: bool
     lay = _layout(all_lines)
     blocks: list[Block] = []
     for lines, tabs in zip(per_page, tabs_pp):
-        # 표 위치를 기준으로 문단을 나눠서 표가 제자리에 들어가게 한다
-        tabs = sorted(tabs, key=lambda t: t[0].y0)
-        rest = lines
-        for r, rows in tabs:
-            before = [l for l in rest if l.rect.y1 <= r.y0 + 2]
-            rest = [l for l in rest if l.rect.y1 > r.y0 + 2]
-            blocks += _paragraphs(before, lay)
-            blocks.append(Block("table", rows=rows))
-        blocks += _paragraphs(rest, lay)
+        blocks += _assemble(lines, tabs, lay)
     # 쪽이 바뀌며 끊긴 문장을 이어 붙인다
     merged: list[Block] = []
     for b in blocks:
