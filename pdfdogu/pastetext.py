@@ -71,10 +71,93 @@ def clean_text(s: str) -> str:
 
 # ──────────────────────────────── 줄 다시 만들기 ────────────────────────────────
 
-def _page_lines(page: fitz.Page, skip: Sequence[fitz.Rect] = ()) -> list[Line]:
+def _page_words(page: fitz.Page) -> tuple[list[tuple], float]:
+    """쪽의 낱말을 (x0, y0, x1, y1, 낱말) 목록으로 돌려준다.
+
+    굵게 보이려고 같은 글자를 두 번 찍었거나, 글자 위에 글자 인식 층이 한 번 더 깔린 PDF는
+    같은 글자가 같은 자리에 두 겹으로 들어 있어 '카페가카페가'처럼 두 번씩 붙어 나온다.
+    그래서 같은 글자가 거의 같은 자리에 또 있으면 하나만 남긴다.
+    두 번째 값은 겹쳐서 버린 글자의 비율이다."""
+    raw = page.get_text("rawdict", flags=fitz.TEXT_PRESERVE_LIGATURES | fitz.TEXT_PRESERVE_WHITESPACE
+                        | fitz.TEXT_MEDIABOX_CLIP)
+    cell = 6.0
+    seen: dict[tuple[int, int], list[tuple[str, fitz.Rect]]] = {}
+    total = dropped = 0
+    words = []
+
+    def dup(ch: str, r: fitz.Rect) -> bool:
+        h = max(1.0, r.height)
+        cx, cy = (r.x0 + r.x1) / 2, (r.y0 + r.y1) / 2
+        gx, gy = int(cx // cell), int(cy // cell)
+        for dx in (-1, 0, 1):
+            for dy in (-1, 0, 1):
+                for c2, r2 in seen.get((gx + dx, gy + dy), ()):
+                    if c2 != ch:
+                        continue
+                    d = ((cx - (r2.x0 + r2.x1) / 2) ** 2 + (cy - (r2.y0 + r2.y1) / 2) ** 2) ** 0.5
+                    inter = fitz.Rect(r) & r2
+                    ia = 0.0 if inter.is_empty else inter.get_area()
+                    ua = r.get_area() + r2.get_area() - ia
+                    if d < 0.25 * min(h, max(1.0, r2.height)) and (ua <= 0 or ia / ua > 0.3):
+                        return True
+        seen.setdefault((gx, gy), []).append((ch, fitz.Rect(r)))
+        return False
+
+    for b in raw.get("blocks", []):
+        for ln in b.get("lines", []):
+            cur: list[tuple[str, fitz.Rect]] = []
+
+            def flush():
+                if cur:
+                    rr = fitz.Rect(cur[0][1])
+                    for _, q in cur[1:]:
+                        rr |= q
+                    words.append((rr.x0, rr.y0, rr.x1, rr.y1, "".join(c for c, _ in cur)))
+                    cur.clear()
+            for sp in ln.get("spans", []):
+                for chd in sp.get("chars", []):
+                    ch = chd.get("c", "")
+                    if not ch or ch.isspace():
+                        flush()
+                        continue
+                    r = fitz.Rect(chd["bbox"])
+                    total += 1
+                    if dup(ch, r):
+                        dropped += 1
+                        flush()
+                        continue
+                    if cur and r.x0 - cur[-1][1].x1 > max(1.0, r.height) * 0.6:
+                        flush()  # 같은 줄이라도 멀리 떨어지면 다른 낱말
+                    cur.append((ch, r))
+            flush()
+    return words, (dropped / total if total else 0.0)
+
+
+def _undouble(s: str) -> str:
+    """두 겹 글자가 든 쪽의 표 칸 글자: 'PERPER', 'PER PER' → 'PER'."""
+    t = s.strip()
+    n = len(t)
+    if n >= 2 and n % 2 == 0 and t[: n // 2] == t[n // 2:]:
+        return t[: n // 2]
+    parts = t.split()
+    if len(parts) >= 2 and len(parts) % 2 == 0 and parts[: len(parts) // 2] == parts[len(parts) // 2:]:
+        return " ".join(parts[: len(parts) // 2])
+    out = []
+    for w in parts:
+        m = len(w)
+        if m >= 2 and m % 2 == 0 and w[: m // 2] == w[m // 2:]:
+            w = w[: m // 2]
+        if not out or out[-1] != w:
+            out.append(w)
+    return " ".join(out)
+
+
+def _page_lines(page: fitz.Page, skip: Sequence[fitz.Rect] = (), raw_words=None) -> list[Line]:
     rm = page.rotation_matrix
     words = []
-    for x0, y0, x1, y1, w, *_ in page.get_text("words"):
+    if raw_words is None:
+        raw_words = _page_words(page)[0]
+    for x0, y0, x1, y1, w in raw_words:
         r = fitz.Rect(x0, y0, x1, y1) * rm
         r.normalize()
         if not w.strip() or r.is_empty:
@@ -209,7 +292,7 @@ def _layout(lines: list[Line]) -> dict:
 
 # ──────────────────────────────── 표 ────────────────────────────────
 
-def _tables(page: fitz.Page):
+def _tables(page: fitz.Page, doubled: bool = False):
     """선으로 그려진 표만 찾는다(오인식을 줄이려고 2행·2열 이상)."""
     found = []
     try:
@@ -223,6 +306,8 @@ def _tables(page: fitz.Page):
         except Exception:
             continue
         rows = [[clean_text((c or "").replace("\n", " ")) for c in r] for r in rows]
+        if doubled:
+            rows = [[_undouble(c) for c in r] for r in rows]
         rows = [r for r in rows if any(r)]
         if len(rows) >= 2 and max(len(r) for r in rows) >= 2:
             r = fitz.Rect(t.bbox) * rm
@@ -241,8 +326,14 @@ def extract_blocks(src, pages: str = "", tables: bool = True, drop_headers: bool
     for i, pno in enumerate(sel):
         _p(progress, i, len(sel), f"{pno + 1}쪽 읽는 중")
         page = doc[pno]
-        tabs = _tables(page) if tables else []
-        per_page.append(_page_lines(page, [r for r, _ in tabs]))
+        raw_words, dup_ratio = _page_words(page)
+        tabs = _tables(page, dup_ratio > 0.2) if tables else []
+        lines = _page_lines(page, [r for r, _ in tabs], raw_words)
+        if dup_ratio > 0.2:  # 두 겹 글자 쪽: 살짝 어긋나 남은 문장부호 한 겹을 걷어 낸다
+            for ln in lines:
+                ln.text = re.sub(r"(?<!\.)\.\.(?!\.)", ".", ln.text.replace(",,", ","))
+                ln.text = re.sub(r"([.,!?]) \1(?=\s|$)", r"\1", ln.text)
+        per_page.append(lines)
         heights.append(page.rect.height)
         tabs_pp.append(tabs)
     doc.close()
