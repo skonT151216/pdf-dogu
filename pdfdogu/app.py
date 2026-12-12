@@ -14,7 +14,7 @@ from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame,
     QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
     QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton, QRadioButton, QScrollArea, QSpinBox,
-    QStackedWidget, QTextBrowser, QVBoxLayout, QWidget)
+    QStackedWidget, QStyledItemDelegate, QStyleOptionViewItem, QTextBrowser, QVBoxLayout, QWidget)
 
 from . import __version__, core, extra, hwp, ocr, pastetext, updater
 
@@ -1023,6 +1023,17 @@ class ThumbThread(QThread):
             self.failed.emit(str(e))
 
 
+class ThumbDelegate(QStyledItemDelegate):
+    """목록 모드에서도 그림 아래에 'n쪽' 글자가 오도록 한다."""
+
+    def initStyleOption(self, option, index):
+        super().initStyleOption(option, index)
+        option.decorationPosition = QStyleOptionViewItem.Top
+        option.decorationAlignment = Qt.AlignHCenter
+        option.displayAlignment = Qt.AlignHCenter | Qt.AlignTop
+        option.textElideMode = Qt.ElideNone
+
+
 class OrganizePage(ToolPage):
     title, desc = ("페이지 정리", "쪽을 한눈에 보면서 끌어서 순서를 바꾸고, 돌리거나 지운 뒤 새 PDF로 저장합니다. "
                    "원본 파일은 그대로 남아요.")
@@ -1040,8 +1051,9 @@ class OrganizePage(ToolPage):
 
         c, v = card("2. 쪽 정리하기")
         bar = QHBoxLayout()
-        for label, fn in [("↺ 왼쪽으로 돌리기", lambda: self._rotate(-90)),
-                          ("↻ 오른쪽으로 돌리기", lambda: self._rotate(90)),
+        for label, fn in [("◀ 앞으로", lambda: self._shift(-1)), ("뒤로 ▶", lambda: self._shift(1)),
+                          ("↺ 왼쪽 돌리기", lambda: self._rotate(-90)),
+                          ("↻ 오른쪽 돌리기", lambda: self._rotate(90)),
                           ("고른 쪽 지우기", self._delete), ("처음대로", self._load)]:
             b = QPushButton(label)
             b.setObjectName("small")
@@ -1049,26 +1061,37 @@ class OrganizePage(ToolPage):
             b.clicked.connect(fn)
             bar.addWidget(b)
         bar.addStretch()
+        v.addLayout(bar)
         self.info = QLabel("")
         self.info.setObjectName("muted")
-        bar.addWidget(self.info)
-        v.addLayout(bar)
+        v.addWidget(self.info)
         self.grid = QListWidget()
         self.grid.setObjectName("thumbs")
-        self.grid.setViewMode(QListView.IconMode)
+        # 아이콘 모드는 끌어 놓은 자리에 그대로 머물러 빈칸이 생기므로,
+        # 목록 모드를 왼쪽→오른쪽으로 감아 격자처럼 보이게 하고 놓으면 순서대로 다시 줄을 맞춘다.
+        self.grid.setViewMode(QListView.ListMode)
+        self.grid.setFlow(QListView.LeftToRight)
+        self.grid.setWrapping(True)
+        self.grid.setUniformItemSizes(True)
         self.grid.setIconSize(QSize(120, 160))
-        self.grid.setGridSize(QSize(146, 200))
+        self.grid.setGridSize(QSize(146, 206))
         self.grid.setResizeMode(QListView.Adjust)
-        self.grid.setMovement(QListView.Snap)
+        self.grid.setItemDelegate(ThumbDelegate(self.grid))
+        self.grid.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        self.grid.setDragEnabled(True)
+        self.grid.setAcceptDrops(True)
+        self.grid.setDropIndicatorShown(True)
         self.grid.setDragDropMode(QAbstractItemView.InternalMove)
         self.grid.setDefaultDropAction(Qt.MoveAction)
+        self.grid.viewport().setAcceptDrops(True)
         self.grid.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.grid.setMinimumHeight(430)
         self.grid.setWordWrap(True)
         self.grid.model().rowsMoved.connect(lambda *_: self._count())
         v.addWidget(self.grid)
-        v.addWidget(hint("쪽을 끌어다 놓으면 순서가 바뀌어요. Ctrl이나 Shift를 누른 채 누르면 여러 쪽을 한꺼번에 고를 수 있어요. "
-                         "키보드 Delete 키로도 지울 수 있어요."))
+        v.addWidget(hint("쪽을 끌어서 다른 쪽 사이에 놓으면 그 자리로 들어가고 나머지는 차례로 밀려요. "
+                         "고른 쪽을 '◀ 앞으로', '뒤로 ▶'로 한 칸씩 옮길 수도 있어요. "
+                         "Ctrl이나 Shift를 누른 채 누르면 여러 쪽을 한꺼번에 고를 수 있고, Delete 키로 지울 수 있어요."))
         self.v.addWidget(c)
 
         c, v = card("3. 저장")
@@ -1127,6 +1150,24 @@ class OrganizePage(ToolPage):
             it.setText(f"{pno + 1}쪽" + (f"  ↻{rot}°" if rot else ""))
         self._count()
 
+    def _shift(self, d: int):
+        rows = sorted(self.grid.row(it) for it in self.grid.selectedItems())
+        if not rows:
+            QMessageBox.information(self, APP_NAME, "옮길 쪽을 먼저 눌러 골라 주세요.")
+            return
+        n = self.grid.count()
+        if (d < 0 and rows[0] == 0) or (d > 0 and rows[-1] == n - 1):
+            return
+        order = rows if d < 0 else rows[::-1]
+        for r in order:
+            it = self.grid.takeItem(r)
+            self.grid.insertItem(r + d, it)
+        self.grid.clearSelection()
+        for r in rows:
+            self.grid.item(r + d).setSelected(True)
+        self.grid.scrollToItem(self.grid.item(rows[0] + d))
+        self._count()
+
     def _delete(self):
         for it in self.grid.selectedItems():
             self.grid.takeItem(self.grid.row(it))
@@ -1164,42 +1205,283 @@ class OrganizePage(ToolPage):
 
 # ───────────────────────────── 12. 개인정보 가리기 ─────────────────────────────
 
-class RedactCanvas(CropCanvas):
-    """여러 상자를 그릴 수 있는 미리보기."""
+class RedactCanvas(QWidget):
+    """확대·축소되는 쪽 그림 위에 가릴 상자를 그린다. 상자는 쪽 크기에 대한 비율로 저장한다."""
+    changed = Signal()
+    zoom_wheel = Signal(int)
 
     def __init__(self):
         super().__init__()
+        self.setCursor(Qt.CrossCursor)
+        self.setMouseTracking(True)
+        self.pm: QPixmap | None = None
         self.boxes: list = []
+        self._drag: QPoint | None = None
+        self._cur: QPoint | None = None
+        self._hover = -1
 
-    def mouseReleaseEvent(self, e):
-        if self._drag:
-            self._cur = e.position().toPoint()
-            self._set_from_drag()
-            self._drag = None
-            if self.frac and (self.frac[2] - self.frac[0]) > 0.005 and (self.frac[3] - self.frac[1]) > 0.003:
-                self.boxes.append(self.frac)
-            self.frac = None
-            self.update()
-            self.selected.emit()
+    def set_pixmap(self, pm: QPixmap | None):
+        self.pm = pm
+        if pm is not None:
+            self.setFixedSize(pm.size() / pm.devicePixelRatio())
+        else:
+            self.setFixedSize(10, 10)
+        self.update()
 
-    def paintEvent(self, e):
-        QLabel.paintEvent(self, e)
+    def _frac(self, r: QRect):
+        w, h = self.width(), self.height()
+        return (max(0, r.left()) / w, max(0, r.top()) / h, min(w, r.right()) / w, min(h, r.bottom()) / h)
+
+    def _box_at(self, pt) -> int:
+        w, h = self.width(), self.height()
+        for i in range(len(self.boxes) - 1, -1, -1):
+            x0, y0, x1, y1 = self.boxes[i]
+            if QRectF(x0 * w, y0 * h, (x1 - x0) * w, (y1 - y0) * h).contains(pt):
+                return i
+        return -1
+
+    def mousePressEvent(self, e):
         if not self.pm:
             return
+        pt = e.position().toPoint()
+        if e.button() == Qt.RightButton:  # 오른쪽 단추로 누르면 그 상자를 지운다
+            i = self._box_at(pt)
+            if i >= 0:
+                self.boxes.pop(i)
+                self._hover = -1
+                self.update()
+                self.changed.emit()
+            return
+        self._drag = self._cur = pt
+
+    def mouseMoveEvent(self, e):
+        pt = e.position().toPoint()
+        if self._drag:
+            self._cur = pt
+            self.update()
+        else:
+            h = self._box_at(pt)
+            if h != self._hover:
+                self._hover = h
+                self.update()
+
+    def mouseReleaseEvent(self, e):
+        if self._drag and e.button() == Qt.LeftButton:
+            r = QRect(self._drag, e.position().toPoint()).normalized()
+            self._drag = self._cur = None
+            if r.width() >= 4 and r.height() >= 3:
+                self.boxes.append(self._frac(r))
+                self.changed.emit()
+            self.update()
+
+    def wheelEvent(self, e):
+        if e.modifiers() & Qt.ControlModifier:  # Ctrl + 휠로 확대·축소
+            self.zoom_wheel.emit(1 if e.angleDelta().y() > 0 else -1)
+            e.accept()
+        else:
+            e.ignore()
+
+    def paintEvent(self, e):
         p = QPainter(self)
-        ir = self.img_rect()
-        p.setRenderHint(QPainter.SmoothPixmapTransform)
-        p.drawPixmap(ir, self.pm)
-        p.setPen(QPen(QColor("#e2e8f0"), 1))
-        p.drawRect(ir.adjusted(0, 0, -1, -1))
-        for fr in self.boxes + ([self.frac] if self.frac else []):
-            x0, y0, x1, y1 = fr
-            r = QRectF(ir.left() + x0 * ir.width(), ir.top() + y0 * ir.height(),
-                       (x1 - x0) * ir.width(), (y1 - y0) * ir.height())
-            p.fillRect(r, QColor(15, 23, 42, 200))
-            p.setPen(QPen(QColor(PINK), 1.5))
+        if not self.pm:
+            p.end()
+            return
+        p.drawPixmap(0, 0, self.pm)
+        w, h = self.width(), self.height()
+        for i, (x0, y0, x1, y1) in enumerate(self.boxes):
+            r = QRectF(x0 * w, y0 * h, (x1 - x0) * w, (y1 - y0) * h)
+            p.fillRect(r, QColor(15, 23, 42, 215))
+            p.setPen(QPen(QColor("#ef4444" if i == self._hover else PINK), 2 if i == self._hover else 1.5))
+            p.drawRect(r)
+        if self._drag and self._cur:
+            r = QRect(self._drag, self._cur).normalized()
+            p.fillRect(r, QColor(15, 23, 42, 120))
+            p.setPen(QPen(QColor(PINK), 2, Qt.DashLine))
             p.drawRect(r)
         p.end()
+
+
+class RedactEditor(QWidget):
+    """쪽 넘기기·확대·축소가 되는 가리기 편집기. boxes는 {쪽 번호: [비율 상자]}를 여러 편집기가 함께 쓴다."""
+    changed = Signal()
+    ZOOMS = (0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 2.5, 3.0)
+
+    def __init__(self, boxes: dict, view_height: int = 760, big_button: bool = True):
+        super().__init__()
+        self.boxes = boxes
+        self.src: str | None = None
+        self.n = 0
+        self.pno = 0
+        self.zoom = 1.0  # 1.0 = 너비에 맞춤
+        self._cache: dict = {}
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(8)
+
+        bar = QHBoxLayout()
+        bar.setSpacing(6)
+
+        def btn(label, fn, tip="", row=None):
+            b = QPushButton(label)
+            b.setObjectName("small")
+            b.setCursor(Qt.PointingHandCursor)
+            b.setToolTip(tip)
+            b.clicked.connect(fn)
+            (row or bar).addWidget(b)
+            return b
+        btn("◀", lambda: self.go(self.pno - 1), "이전 쪽 (PageUp)")
+        self.page_lbl = QLabel("- / -")
+        self.page_lbl.setMinimumWidth(70)
+        self.page_lbl.setAlignment(Qt.AlignCenter)
+        bar.addWidget(self.page_lbl)
+        btn("▶", lambda: self.go(self.pno + 1), "다음 쪽 (PageDown)")
+        bar.addSpacing(12)
+        btn("－", lambda: self.step_zoom(-1), "축소 (Ctrl + 휠)")
+        self.zoom_lbl = QLabel("100%")
+        self.zoom_lbl.setMinimumWidth(70)
+        self.zoom_lbl.setAlignment(Qt.AlignCenter)
+        bar.addWidget(self.zoom_lbl)
+        btn("＋", lambda: self.step_zoom(1), "확대 (Ctrl + 휠)")
+        btn("화면에 맞추기", lambda: self.set_zoom(1.0), "쪽 너비를 화면에 맞춥니다")
+        # 좁은 화면에서도 가로로 넘치지 않도록 미리보기 안에서는 상자 단추를 둘째 줄에 둔다.
+        bar2 = QHBoxLayout() if big_button else bar
+        bar2.setSpacing(6)
+        if not big_button:
+            bar.addSpacing(12)
+        btn("상자 취소", self.undo, "이 쪽에 마지막으로 그린 상자를 지웁니다", bar2)
+        btn("이 쪽 상자 지우기", self.clear_page, row=bar2)
+        bar.addStretch()
+        if big_button:
+            bar2.addStretch()
+        self.big_btn = None
+        if big_button:
+            self.big_btn = QPushButton("크게 보기")
+            self.big_btn.setObjectName("ghost")
+            self.big_btn.setCursor(Qt.PointingHandCursor)
+            bar2.addWidget(self.big_btn)
+        v.addLayout(bar)
+        if big_button:
+            v.addLayout(bar2)
+
+        self.scroll = QScrollArea()
+        self.scroll.setObjectName("canvasScroll")
+        self.scroll.setAlignment(Qt.AlignHCenter | Qt.AlignTop)
+        self.scroll.setMinimumHeight(view_height)
+        self.canvas = RedactCanvas()
+        self.canvas.changed.connect(self._canvas_changed)
+        self.canvas.zoom_wheel.connect(self.step_zoom)
+        self.scroll.setWidget(self.canvas)
+        v.addWidget(self.scroll, 1)
+        self.info = hint("가릴 곳을 마우스로 끌어 상자를 그리세요. 잘못 그린 상자는 그 위에서 오른쪽 단추를 누르면 지워져요. "
+                         "Ctrl을 누른 채 휠을 굴리면 확대·축소돼요.")
+        v.addWidget(self.info)
+
+    # ── 파일·쪽 ──
+    def set_file(self, src: str | None):
+        self.src, self._cache = src, {}
+        self.pno = 0
+        try:
+            self.n = core.page_count(src) if src else 0
+        except Exception:
+            self.n = 0
+        self.refresh()
+
+    def go(self, pno: int):
+        if self.n and 0 <= pno < self.n:
+            self.pno = pno
+            self.refresh()
+            self.scroll.verticalScrollBar().setValue(0)
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_PageDown:
+            self.go(self.pno + 1)
+        elif e.key() == Qt.Key_PageUp:
+            self.go(self.pno - 1)
+        else:
+            super().keyPressEvent(e)
+
+    # ── 확대·축소 ──
+    def step_zoom(self, d: int):
+        zs = self.ZOOMS
+        i = min(range(len(zs)), key=lambda k: abs(zs[k] - self.zoom))
+        self.set_zoom(zs[max(0, min(len(zs) - 1, i + d))])
+
+    def set_zoom(self, z: float):
+        self.zoom = z
+        self.refresh()
+
+    def resizeEvent(self, e):
+        super().resizeEvent(e)
+        if self.src and abs(self._fit_width() - getattr(self, "_last_fit", 0)) > 30:
+            self.refresh()
+
+    def _fit_width(self) -> int:
+        return max(300, self.scroll.viewport().width() - 24)
+
+    def refresh(self):
+        if not self.src or not self.n:
+            self.canvas.set_pixmap(None)
+            self.canvas.boxes = []
+            self.page_lbl.setText("- / -")
+            return
+        self._last_fit = fit = self._fit_width()
+        width = int(fit * self.zoom)
+        key = (self.pno, width)
+        pm = self._cache.get(key)
+        if pm is None:
+            try:
+                ratio = self.devicePixelRatioF() or 1.0
+                png, _, _ = core.render_page_png(self.src, self.pno, int(width * ratio), 100000)
+                pm = QPixmap()
+                pm.loadFromData(png)
+                pm.setDevicePixelRatio(ratio)
+                if len(self._cache) > 12:
+                    self._cache.clear()
+                self._cache[key] = pm
+            except Exception as e:
+                QMessageBox.warning(self, APP_NAME, f"쪽을 그리지 못했어요: {e}")
+                return
+        self.canvas.boxes = self.boxes.setdefault(self.pno, [])
+        self.canvas.set_pixmap(pm)
+        self.page_lbl.setText(f"{self.pno + 1} / {self.n}쪽")
+        self.zoom_lbl.setText(f"{self.zoom * 100:.0f}%")
+
+    # ── 상자 ──
+    def _canvas_changed(self):
+        self.changed.emit()
+
+    def undo(self):
+        if self.canvas.boxes:
+            self.canvas.boxes.pop()
+            self.canvas.update()
+            self.changed.emit()
+
+    def clear_page(self):
+        self.canvas.boxes.clear()
+        self.canvas.update()
+        self.changed.emit()
+
+
+class RedactDialog(QDialog):
+    """화면 가득 크게 보고 가리기."""
+
+    def __init__(self, src: str, boxes: dict, pno: int, parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"{APP_NAME} — 크게 보고 가리기")
+        self.setStyleSheet("QDialog { background: #fff7fb; }")
+        v = QVBoxLayout(self)
+        v.setContentsMargins(18, 14, 18, 14)
+        self.editor = RedactEditor(boxes, view_height=400, big_button=False)
+        v.addWidget(self.editor, 1)
+        row = QHBoxLayout()
+        row.addStretch()
+        done = QPushButton("다 그렸어요")
+        done.setObjectName("primary")
+        done.clicked.connect(self.accept)
+        row.addWidget(done)
+        v.addLayout(row)
+        self.editor.set_file(src)
+        self.editor.go(pno)
 
 
 class RedactPage(ToolPage):
@@ -1235,29 +1517,13 @@ class RedactPage(ToolPage):
         self.v.addWidget(c)
 
         c, v = card("3. 직접 상자 그리기 (선택)")
-        row = QHBoxLayout()
-        self.canvas = RedactCanvas()
-        self.canvas.set_page(None)
-        self.canvas.selected.connect(self._boxes_changed)
-        row.addWidget(self.canvas, 3)
-        side = QVBoxLayout()
-        self.pno = QSpinBox()
-        self.pno.setMinimum(1)
-        self.pno.setPrefix("미리보기 ")
-        self.pno.setSuffix(" 쪽")
-        self.pno.valueChanged.connect(self._load_preview)
-        side.addWidget(self.pno)
-        self.box_lbl = hint("가릴 곳을 마우스로 끌어 상자를 그리세요. 여러 개 그릴 수 있어요.")
-        side.addWidget(self.box_lbl)
-        for label, fn in [("이 쪽 마지막 상자 취소", self._undo), ("이 쪽 상자 모두 지우기", self._clear_page),
-                          ("모든 쪽 상자 지우기", self._clear_all)]:
-            b = QPushButton(label)
-            b.setObjectName("small")
-            b.clicked.connect(fn)
-            side.addWidget(b)
-        side.addStretch()
-        row.addLayout(side, 2)
-        v.addLayout(row)
+        self.editor = RedactEditor(self.boxes)
+        self.editor.changed.connect(self._boxes_changed)
+        self.editor.big_btn.clicked.connect(self._open_big)
+        v.addWidget(self.editor)
+        self.box_lbl = QLabel("")
+        self.box_lbl.setObjectName("muted")
+        v.addWidget(self.box_lbl)
         self.v.addWidget(c)
 
         c, v = card("4. 저장 위치")
@@ -1267,69 +1533,31 @@ class RedactPage(ToolPage):
         self.v.addWidget(c)
 
     def _file_changed(self):
-        self.boxes = {}
-        self.pno.blockSignals(True)
-        self.pno.setValue(1)
-        self.pno.blockSignals(False)
-        self._load_preview()
-
-    def _load_preview(self):
-        f = self.files.current()
-        self._store()
-        if not f:
-            self.canvas.boxes = []
-            self.canvas.set_page(None)
-            return
-        try:
-            n = core.page_count(f)
-            self.pno.blockSignals(True)
-            self.pno.setMaximum(n)
-            self.pno.blockSignals(False)
-            png, _, _ = core.render_page_png(f, self.pno.value() - 1, 520, 640)
-            self.canvas.set_page(png)
-        except Exception as e:
-            self.canvas.set_page(None)
-            self.canvas.setText(f"미리보기를 열 수 없어요: {e}")
-        self._shown = self.pno.value() - 1
-        self.canvas.boxes = list(self.boxes.get(self._shown, []))
-        self.canvas.update()
+        self.boxes.clear()
+        self.editor.set_file(self.files.current())
         self._boxes_changed()
-
-    def _store(self):
-        shown = getattr(self, "_shown", None)
-        if shown is not None:
-            if self.canvas.boxes:
-                self.boxes[shown] = list(self.canvas.boxes)
-            else:
-                self.boxes.pop(shown, None)
 
     def _boxes_changed(self):
-        self._store()
         total = sum(len(b) for b in self.boxes.values())
-        here = len(self.canvas.boxes)
-        self.box_lbl.setText(f"이 쪽 상자 {here}개 · 모든 쪽 {total}개" if total
-                             else "가릴 곳을 마우스로 끌어 상자를 그리세요. 여러 개 그릴 수 있어요.")
+        pages = sum(1 for b in self.boxes.values() if b)
+        self.box_lbl.setText(f"그린 상자: {pages}쪽에 모두 {total}개" if total else "")
 
-    def _undo(self):
-        if self.canvas.boxes:
-            self.canvas.boxes.pop()
-            self.canvas.update()
-            self._boxes_changed()
-
-    def _clear_page(self):
-        self.canvas.boxes = []
-        self.canvas.update()
+    def _open_big(self):
+        f = self.files.current()
+        if not f:
+            QMessageBox.information(self, APP_NAME, "먼저 PDF를 넣어 주세요.")
+            return
+        dlg = RedactDialog(f, self.boxes, self.editor.pno, self)
+        dlg.showMaximized()
+        dlg.exec()
+        self.editor.go(dlg.editor.pno)
+        self.editor.refresh()
         self._boxes_changed()
-
-    def _clear_all(self):
-        self.boxes = {}
-        self._clear_page()
 
     def jobs(self):
         f = self.files.current()
         if not f:
             return []
-        self._store()
         kinds = [k for k, cb in self.kinds.items() if cb.isChecked()]
         words = [w.strip() for w in self.words.text().replace("，", ",").split(",") if w.strip()]
         boxes = {k: list(v) for k, v in self.boxes.items() if v}
@@ -1730,6 +1958,8 @@ QPushButton#nav:checked {{ background: {PINK}; border: 3px solid #2563eb; }}
 #thumbs::item:selected {{ background: #fce7f3; color: #831843; border: 2px solid {PINK}; }}
 #preview {{ background: white; border: 1px solid #e2e8f0; border-radius: 10px; padding: 8px; font-size: 14px; }}
 QCheckBox {{ spacing: 6px; }}
+#canvasScroll {{ background: #e2e8f0; border: 1px solid #cbd5e1; border-radius: 12px; }}
+#canvasScroll > QWidget > QWidget {{ background: #e2e8f0; }}
 #canvas {{ background: #f8fafc; border: 1px solid #e2e8f0; border-radius: 12px; color: {MUTED}; }}
 QPushButton#primary {{ background: {PINK}; color: white; border: none; border-radius: 12px;
     padding: 11px 30px; font-size: 15px; font-weight: 800; }}
