@@ -7,13 +7,13 @@ import sys
 import traceback
 from pathlib import Path
 
-from PySide6.QtCore import QByteArray, QPoint, QRect, QRectF, QSettings, QSize, Qt, QThread, Signal
-from PySide6.QtGui import (QColor, QFont, QIcon, QPainter, QPen, QPixmap, QTransform)
+from PySide6.QtCore import QByteArray, QPoint, QRect, QRectF, QSettings, QSize, Qt, QThread, QTimer, Signal
+from PySide6.QtGui import (QColor, QFont, QIcon, QPainter, QPen, QPixmap, QTextCursor, QTransform)
 from PySide6.QtSvg import QSvgRenderer
 from PySide6.QtWidgets import (
     QAbstractItemView, QApplication, QButtonGroup, QCheckBox, QComboBox, QDialog, QFileDialog, QFrame,
     QHBoxLayout, QLabel, QLineEdit, QListView, QListWidget, QListWidgetItem, QMainWindow, QMessageBox,
-    QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton, QRadioButton, QScrollArea, QSpinBox,
+    QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton, QRadioButton, QScrollArea, QSpinBox, QSplitter,
     QStackedWidget, QStyledItemDelegate, QStyleOptionViewItem, QTextBrowser, QVBoxLayout, QWidget)
 
 from . import __version__, core, extra, hwp, ocr, pastetext, updater
@@ -635,6 +635,45 @@ class MergePage(ToolPage):
 
 # ───────────────────────────── 4. 영역 자르기 ─────────────────────────────
 
+class WorkWindow(QDialog):
+    """PDF를 보며 하는 작업을 위한 큰 별도 창(최대화·최소화 단추가 있는 보통 창)."""
+
+    def __init__(self, title: str, parent=None):
+        super().__init__(parent, Qt.Window | Qt.WindowTitleHint | Qt.WindowSystemMenuHint
+                         | Qt.WindowMinMaxButtonsHint | Qt.WindowCloseButtonHint)
+        self.setWindowTitle(f"{APP_NAME} — {title}")
+        self.setStyleSheet("QDialog { background: #fff7fb; }")
+        scr = QApplication.primaryScreen()
+        if scr is not None:
+            g = scr.availableGeometry()
+            self.resize(int(g.width() * 0.9), int(g.height() * 0.9))
+
+    def open_big(self):
+        self.showMaximized()
+        self.raise_()
+        self.activateWindow()
+        return self.exec()
+
+
+def work_card(title: str, text: str, button: str):
+    """페이지 안에는 작은 미리보기 대신 큰 창을 여는 단추를 둔다."""
+    c, v = card(title)
+    v.addWidget(hint(text))
+    row = QHBoxLayout()
+    b = QPushButton(button)
+    b.setObjectName("primary")
+    b.setCursor(Qt.PointingHandCursor)
+    b.setMinimumHeight(44)
+    row.addWidget(b)
+    row.addStretch()
+    v.addLayout(row)
+    lbl = QLabel("")
+    lbl.setObjectName("okmsg")
+    lbl.setWordWrap(True)
+    v.addWidget(lbl)
+    return c, b, lbl
+
+
 class CropCanvas(QLabel):
     """페이지 미리보기 위에 마우스로 사각형을 그려 영역을 고른다."""
     selected = Signal()
@@ -720,13 +759,87 @@ class CropCanvas(QLabel):
         p.end()
 
 
+class CropWindow(WorkWindow):
+    """크게 보면서 남길 영역을 고른다."""
+
+    def __init__(self, src: str, pno: int, frac, parent=None):
+        super().__init__("영역 자르기 (남길 부분 고르기)", parent)
+        self.src = src
+        self.n = core.page_count(src)
+        self.pno = max(0, min(pno, self.n - 1))
+        v = QVBoxLayout(self)
+        v.setContentsMargins(18, 14, 18, 14)
+        bar = QHBoxLayout()
+        for label, d in [("◀", -1), (None, 0), ("▶", 1)]:
+            if label is None:
+                self.page_lbl = QLabel("")
+                self.page_lbl.setMinimumWidth(80)
+                self.page_lbl.setAlignment(Qt.AlignCenter)
+                bar.addWidget(self.page_lbl)
+                continue
+            b = QPushButton(label)
+            b.setObjectName("small")
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(lambda _=False, d=d: self.go(self.pno + d))
+            bar.addWidget(b)
+        reset = QPushButton("다시 고르기")
+        reset.setObjectName("small")
+        reset.clicked.connect(self._reset)
+        bar.addSpacing(12)
+        bar.addWidget(reset)
+        self.sel_lbl = QLabel("남길 부분을 마우스로 끌어 고르세요. 고른 비율이 적용할 모든 쪽에 똑같이 쓰여요.")
+        self.sel_lbl.setObjectName("muted")
+        bar.addWidget(self.sel_lbl, 1)
+        v.addLayout(bar)
+        self.canvas = CropCanvas()
+        self.canvas.frac = frac
+        self.canvas.selected.connect(self._sel)
+        v.addWidget(self.canvas, 1)
+        row = QHBoxLayout()
+        row.addStretch()
+        done = QPushButton("이 영역으로 정하기")
+        done.setObjectName("primary")
+        done.clicked.connect(self.accept)
+        row.addWidget(done)
+        v.addLayout(row)
+        self.go(self.pno)
+
+    def go(self, pno: int):
+        if 0 <= pno < self.n:
+            self.pno = pno
+            try:
+                png, _, _ = core.render_page_png(self.src, pno, 1600, 2200)
+                self.canvas.set_page(png)
+            except Exception as e:
+                self.canvas.set_page(None)
+                self.canvas.setText(f"미리보기를 열 수 없어요: {e}")
+            self.page_lbl.setText(f"{pno + 1} / {self.n}쪽")
+
+    def keyPressEvent(self, e):
+        if e.key() == Qt.Key_PageDown:
+            self.go(self.pno + 1)
+        elif e.key() == Qt.Key_PageUp:
+            self.go(self.pno - 1)
+        else:
+            super().keyPressEvent(e)
+
+    def _sel(self):
+        x0, y0, x1, y1 = self.canvas.frac
+        self.sel_lbl.setText(f"선택 영역: 가로 {x0*100:.0f}~{x1*100:.0f}%, 세로 {y0*100:.0f}~{y1*100:.0f}%")
+
+    def _reset(self):
+        self.canvas.frac = None
+        self.canvas.update()
+        self.sel_lbl.setText("남길 부분을 마우스로 끌어 고르세요.")
+
+
 class CropPage(ToolPage):
     title, desc = "영역 자르기", "미리보기에서 남길 부분을 끌어서 고르세요. 글자는 그림이 아니라 글자 그대로 유지됩니다."
 
     def build(self):
         c, v = card("1. PDF 선택")
         self.files = FileList(PDF_EXT)
-        self.files.changed.connect(self._load_preview)
+        self.files.changed.connect(self._files_changed)
         v.addWidget(self.files)
         self.v.addWidget(c)
 
@@ -745,6 +858,11 @@ class CropPage(ToolPage):
         side.addWidget(self.pno)
         self.sel_lbl = hint("아직 고른 영역이 없어요.")
         side.addWidget(self.sel_lbl)
+        big = QPushButton("큰 창에서 고르기")
+        big.setObjectName("primary")
+        big.setCursor(Qt.PointingHandCursor)
+        big.clicked.connect(self._open_big)
+        side.addWidget(big)
         reset = QPushButton("다시 고르기")
         reset.setObjectName("small")
         reset.clicked.connect(self._reset)
@@ -779,6 +897,30 @@ class CropPage(ToolPage):
         except Exception as e:
             self.canvas.set_page(None)
             self.canvas.setText(f"미리보기를 열 수 없어요: {e}")
+
+    def _files_changed(self):
+        self._load_preview()
+        f = self.files.current()
+        if f and self.canvas.frac is None and f != getattr(self, "_auto_for", None) and self.window().isVisible():
+            self._auto_for = f
+            QTimer.singleShot(150, self._open_big)  # 처음 PDF를 넣으면 큰 창을 바로 연다
+
+    def _open_big(self):
+        f = self.files.current()
+        if not f:
+            QMessageBox.information(self, APP_NAME, "먼저 PDF를 넣어 주세요.")
+            return
+        try:
+            win = CropWindow(f, self.pno.value() - 1, self.canvas.frac, self)
+        except Exception as e:
+            QMessageBox.warning(self, APP_NAME, f"PDF를 열 수 없어요: {e}")
+            return
+        win.open_big()
+        if win.canvas.frac:
+            self.canvas.frac = win.canvas.frac
+            self._sel_changed()
+        self.pno.setValue(win.pno + 1)
+        self.canvas.update()
 
     def _sel_changed(self):
         x0, y0, x1, y1 = self.canvas.frac
@@ -1519,7 +1661,7 @@ class PickEditor(RedactEditor):
         self._sel: dict = {}
         super().__init__(self._sel, view_height=view_height, big_button=False, canvas_cls=PickCanvas,
                          box_buttons=False,
-                         hint_text="옮길 부분을 마우스로 끌어 고르세요. 파랗게 칠해진 글자가 정리되어 아래 미리보기에 나오고 "
+                         hint_text="옮길 부분을 마우스로 끌어 고르세요. 파랗게 칠해진 글자가 정리되어 오른쪽에 나오고 "
                                    "바로 복사돼요. Ctrl을 누른 채 휠을 굴리면 확대·축소, PageUp·PageDown으로 쪽을 넘겨요.")
 
     def _canvas_changed(self):
@@ -1539,13 +1681,11 @@ class PickEditor(RedactEditor):
         self.canvas.update()
 
 
-class RedactDialog(QDialog):
+class RedactDialog(WorkWindow):
     """화면 가득 크게 보고 가리기."""
 
     def __init__(self, src: str, boxes: dict, pno: int, parent=None):
-        super().__init__(parent)
-        self.setWindowTitle(f"{APP_NAME} — 크게 보고 가리기")
-        self.setStyleSheet("QDialog { background: #fff7fb; }")
+        super().__init__("개인정보 가리기 (상자 그리기)", parent)
         v = QVBoxLayout(self)
         v.setContentsMargins(18, 14, 18, 14)
         self.editor = RedactEditor(boxes, view_height=400, big_button=False)
@@ -1593,15 +1733,14 @@ class RedactPage(ToolPage):
         v.addWidget(hint("글자로 된 PDF에서만 찾을 수 있어요. 스캔한 PDF는 먼저 '글자 인식'을 하거나 아래에서 직접 상자를 그려 주세요."))
         self.v.addWidget(c)
 
-        c, v = card("3. 직접 상자 그리기 (선택)")
-        self.editor = RedactEditor(self.boxes)
-        self.editor.changed.connect(self._boxes_changed)
-        self.editor.big_btn.clicked.connect(self._open_big)
-        v.addWidget(self.editor)
-        self.box_lbl = QLabel("")
-        self.box_lbl.setObjectName("muted")
-        v.addWidget(self.box_lbl)
+        c, b, self.box_lbl = work_card(
+            "3. 직접 상자 그리기 (선택)",
+            "큰 창이 열리면 PDF를 보면서 가릴 곳을 마우스로 끌어 상자를 그리세요. "
+            "확대·축소(Ctrl+휠)와 쪽 넘기기가 되고, 잘못 그린 상자는 오른쪽 단추로 지워져요.",
+            "큰 창에서 상자 그리기")
+        b.clicked.connect(self._open_big)
         self.v.addWidget(c)
+        self._pno = 0
 
         c, v = card("4. 저장 위치")
         self.out = OutputBox()
@@ -1611,24 +1750,22 @@ class RedactPage(ToolPage):
 
     def _file_changed(self):
         self.boxes.clear()
-        self.editor.set_file(self.files.current())
+        self._pno = 0
         self._boxes_changed()
 
     def _boxes_changed(self):
         total = sum(len(b) for b in self.boxes.values())
         pages = sum(1 for b in self.boxes.values() if b)
-        self.box_lbl.setText(f"그린 상자: {pages}쪽에 모두 {total}개" if total else "")
+        self.box_lbl.setText(f"✓ 그린 상자: {pages}쪽에 모두 {total}개" if total else "")
 
     def _open_big(self):
         f = self.files.current()
         if not f:
             QMessageBox.information(self, APP_NAME, "먼저 PDF를 넣어 주세요.")
             return
-        dlg = RedactDialog(f, self.boxes, self.editor.pno, self)
-        dlg.showMaximized()
-        dlg.exec()
-        self.editor.go(dlg.editor.pno)
-        self.editor.refresh()
+        dlg = RedactDialog(f, self.boxes, self._pno, self)
+        dlg.open_big()
+        self._pno = dlg.editor.pno
         self._boxes_changed()
 
     def jobs(self):
@@ -1873,6 +2010,84 @@ class OcrPage(ToolPage):
 
 # ───────────────────────────── 16. 한글에 붙여넣기 ─────────────────────────────
 
+class PasteWindow(WorkWindow):
+    """왼쪽은 PDF, 오른쪽은 정리된 글. 끌어 고르면 바로 복사된다."""
+
+    def __init__(self, page, src: str):
+        super().__init__("PDF 보며 골라 복사하기", page)
+        self.page = page
+        v = QVBoxLayout(self)
+        v.setContentsMargins(18, 14, 18, 14)
+        split = QSplitter(Qt.Horizontal)
+        split.setChildrenCollapsible(False)
+        self.picker = PickEditor(view_height=300)
+        self.picker.picked.connect(page._picked)
+        split.addWidget(self.picker)
+
+        side = QWidget()
+        sv = QVBoxLayout(side)
+        sv.setContentsMargins(14, 0, 0, 0)
+        sv.setSpacing(8)
+        head = QLabel("옮길 글 (고칠 수 있어요)")
+        head.setObjectName("cardTitle")
+        sv.addWidget(head)
+        self.append = QCheckBox("이어 붙이기 (여러 군데를 차례로 모으기)")
+        self.append.setChecked(page._append)
+        self.append.toggled.connect(lambda on: setattr(page, "_append", on))
+        sv.addWidget(self.append)
+        row = QHBoxLayout()
+        for label, fn, name in [("이 쪽 전체 고르기", self._pick_page, "ghost"), ("비우기", self._clear, "ghost"),
+                                ("복사하기", lambda: page._copy(), "primary")]:
+            b = QPushButton(label)
+            b.setObjectName(name)
+            b.setCursor(Qt.PointingHandCursor)
+            b.clicked.connect(fn)
+            row.addWidget(b)
+        row.addStretch()
+        sv.addLayout(row)
+        self.msg = QLabel("왼쪽 PDF에서 옮길 부분을 마우스로 끌어 고르세요.")
+        self.msg.setObjectName("okmsg")
+        self.msg.setWordWrap(True)
+        sv.addWidget(self.msg)
+        self.preview = QPlainTextEdit()
+        self.preview.setObjectName("preview")
+        self.preview.setPlaceholderText("고른 부분의 글이 여기에 나와요.")
+        self.preview.setPlainText(page.preview.toPlainText())
+        self.preview.textChanged.connect(lambda: page.preview.setPlainText(self.preview.toPlainText()))
+        sv.addWidget(self.preview, 1)
+        split.addWidget(side)
+        split.setStretchFactor(0, 3)
+        split.setStretchFactor(1, 2)
+        v.addWidget(split, 1)
+
+        bottom = QHBoxLayout()
+        bottom.addWidget(hint("복사한 뒤 한글로 가서 Ctrl+V로 붙이면 돼요. 이 창은 열어 둔 채로 한글과 오가며 써도 돼요."), 1)
+        done = QPushButton("닫기")
+        done.setObjectName("primary")
+        done.clicked.connect(self.accept)
+        bottom.addWidget(done)
+        v.addLayout(bottom)
+        self.picker.set_file(src)
+
+    def show_text(self, text: str):
+        self.preview.blockSignals(True)
+        self.preview.setPlainText(text)
+        self.preview.blockSignals(False)
+        self.preview.moveCursor(QTextCursor.End)
+
+    def _pick_page(self):
+        ed = self.picker
+        if ed.src and ed.n:
+            ed.canvas.boxes[:] = [(0.0, 0.0, 1.0, 1.0)]
+            ed.canvas.update()
+            self.page._picked(ed.pno, (0.0, 0.0, 1.0, 1.0))
+
+    def _clear(self):
+        self.preview.clear()
+        self.picker.set_marks([])
+        self.msg.setText("비웠어요. 왼쪽 PDF에서 옮길 부분을 끌어 고르세요.")
+
+
 class PastePage(ToolPage):
     title, desc = ("한글에 붙여넣기", "PDF 글자를 한글(HWP)에 붙였을 때 줄이 끊기거나 띄어쓰기·서식이 깨지지 않도록 정리합니다. "
                    "PDF를 보면서 필요한 부분만 끌어 골라 복사하거나, 문서 전체를 한꺼번에 정리할 수 있어요.")
@@ -1887,27 +2102,17 @@ class PastePage(ToolPage):
         v.addWidget(hint("글자를 고를 수 있는 PDF라면 바로 쓸 수 있어요. 스캔한 PDF는 먼저 '글자 인식(OCR)'을 해 주세요."))
         self.v.addWidget(c)
 
-        c, v = card("2. PDF 보면서 골라 복사하기")
-        self.picker = PickEditor()
-        self.picker.picked.connect(self._picked)
-        v.addWidget(self.picker)
-        row = QHBoxLayout()
-        self.append = QCheckBox("이어 붙이기 (여러 군데를 골라 차례로 모으기)")
-        row.addWidget(self.append)
-        row.addStretch()
-        for label, fn in [("이 쪽 전체 고르기", self._pick_page), ("크게 보기", self._open_big)]:
-            b = QPushButton(label)
-            b.setObjectName("ghost")
-            b.setCursor(Qt.PointingHandCursor)
-            b.clicked.connect(fn)
-            row.addWidget(b)
-        v.addLayout(row)
-        self.pick_msg = QLabel("")
-        self.pick_msg.setObjectName("okmsg")
-        self.pick_msg.setWordWrap(True)
-        v.addWidget(self.pick_msg)
+        c, b, self.pick_msg = work_card(
+            "2. PDF 보면서 골라 복사하기",
+            "PDF를 넣으면 큰 창이 열려요. 옮길 부분을 마우스로 끌어 고르면 그 부분만 깨지지 않게 정리되어 "
+            "바로 복사되고, 한글에서 Ctrl+V로 붙이면 돼요. 창을 닫았다면 아래 단추로 다시 열 수 있어요.",
+            "큰 창에서 보며 고르기")
+        b.clicked.connect(self._open_big)
         self.v.addWidget(c)
-        self.files.changed.connect(lambda: self.picker.set_file(self.files.current()))
+        self._append = False
+        self._big = None
+        self._auto_for = None
+        self.files.changed.connect(self._file_changed)
 
         c, v = card("3. 설정 (문서 전체를 한꺼번에 정리할 때)")
         self.pages = page_field()
@@ -1959,65 +2164,51 @@ class PastePage(ToolPage):
         except Exception as e:
             QMessageBox.warning(self, APP_NAME, f"글자를 꺼내지 못했어요: {e}")
             return
-        for ed in self._editors():
-            if ed.src == f and ed.pno == pno:
-                ed.set_marks(marks)
+        if self._big is not None:
+            self._big.picker.set_marks(marks)
         text = pastetext.to_text(blocks)
         if not text.strip():
             msg = "고른 곳에서 글자를 찾지 못했어요. 스캔한 PDF라면 먼저 '글자 인식(OCR)'을 해 주세요."
             self.status.setText(msg)
             self.pick_msg.setText(msg)
+            if self._big is not None:
+                self._big.msg.setText(msg)
             return
         old = self.preview.toPlainText().rstrip()
-        self.preview.setPlainText(old + "\n" + text if self.append.isChecked() and old else text)
+        appending = self._append and bool(old)
+        self.preview.setPlainText(old + "\n" + text if appending else text)
+        if self._big is not None:
+            self._big.show_text(self.preview.toPlainText())
         self._copy(quiet=True)
         n = len(text)
         msg = (f"고른 부분({n:,}자)을 복사했어요. 한글에서 Ctrl+V로 붙이면 됩니다."
-               + (" 이어 붙이기가 켜져 있어 모은 글 전체가 복사돼요." if self.append.isChecked() and old else ""))
+               + (" 이어 붙이기가 켜져 있어 모은 글 전체가 복사돼요." if appending else ""))
         self.status.setText(msg)
         self.pick_msg.setText("✓ " + msg)
         if getattr(self, "_big", None) is not None:
             self._big.msg.setText(msg)
 
-    def _editors(self):
-        eds = [self.picker]
-        if getattr(self, "_big", None) is not None:
-            eds.append(self._big.picker)
-        return eds
-
-    def _pick_page(self):
-        if self.picker.src and self.picker.n:
-            self.picker.canvas.boxes[:] = [(0.0, 0.0, 1.0, 1.0)]
-            self.picker.canvas.update()
-            self._picked(self.picker.pno, (0.0, 0.0, 1.0, 1.0))
+    def _file_changed(self):
+        f = self.files.current()
+        if f and f != self._auto_for and self.window().isVisible():
+            self._auto_for = f
+            QTimer.singleShot(150, self._open_big)  # PDF를 넣으면 큰 창을 바로 연다
 
     def _open_big(self):
         f = self.files.current()
         if not f:
             QMessageBox.information(self, APP_NAME, "먼저 PDF를 골라 주세요.")
             return
-        self._big = dlg = QDialog(self)
-        dlg.setWindowTitle(f"{APP_NAME} — 크게 보고 골라 복사하기")
-        dlg.setStyleSheet("QDialog { background: #fff7fb; }")
-        lay = QVBoxLayout(dlg)
-        lay.setContentsMargins(18, 14, 18, 14)
-        dlg.picker = PickEditor(view_height=400)
-        dlg.picker.picked.connect(self._picked)
-        lay.addWidget(dlg.picker, 1)
-        row = QHBoxLayout()
-        dlg.msg = QLabel("")
-        dlg.msg.setObjectName("muted")
-        row.addWidget(dlg.msg, 1)
-        done = QPushButton("닫기")
-        done.setObjectName("primary")
-        done.clicked.connect(dlg.accept)
-        row.addWidget(done)
-        lay.addLayout(row)
-        dlg.picker.set_file(f)
-        dlg.picker.go(self.picker.pno)
-        dlg.showMaximized()
-        dlg.exec()
-        self._big = None
+        if self._big is not None:
+            self._big.raise_()
+            self._big.activateWindow()
+            return
+        self._auto_for = f
+        self._big = win = PasteWindow(self, f)
+        try:
+            win.open_big()
+        finally:
+            self._big = None
 
     def _stats(self):
         t = self.preview.toPlainText()
