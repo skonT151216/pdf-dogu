@@ -16,7 +16,7 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton, QRadioButton, QScrollArea, QSpinBox, QSplitter,
     QStackedWidget, QStyledItemDelegate, QStyleOptionViewItem, QTextBrowser, QVBoxLayout, QWidget)
 
-from . import __version__, core, extra, hwp, ocr, pastetext, updater
+from . import __version__, core, extra, hwp, ocr, pastetext, updater, viewer
 
 APP_NAME = "SkonPDF"
 COPYRIGHT = "© 2026 SkonPDF"
@@ -33,6 +33,7 @@ HWP_EXT = (".hwp", ".hwpx")
 
 # ───────────────────────────── 아이콘(SVG 선 그림) ─────────────────────────────
 ICONS = {
+    "view": '<path d="M2 3h6a4 4 0 0 1 4 4v14a3 3 0 0 0-3-3H2z"/><path d="M22 3h-6a4 4 0 0 0-4 4v14a3 3 0 0 1 3-3h7z"/>',
     "split": '<circle cx="6" cy="6" r="3"/><path d="M8.12 8.12 12 12"/><path d="M20 4 8.12 15.88"/><circle cx="6" cy="18" r="3"/><path d="M14.8 14.8 20 20"/>',
     "extract": '<path d="M15 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V7Z"/><path d="M14 2v4a2 2 0 0 0 2 2h4"/><path d="M10 9H8"/><path d="M16 13H8"/><path d="M16 17H8"/>',
     "merge": '<path d="M12.83 2.18a2 2 0 0 0-1.66 0L2.6 6.08a1 1 0 0 0 0 1.83l8.58 3.91a2 2 0 0 0 1.66 0l8.58-3.9a1 1 0 0 0 0-1.83Z"/><path d="m22 17.65-9.17 4.16a2 2 0 0 1-1.66 0L2 17.65"/><path d="m22 12.65-9.17 4.16a2 2 0 0 1-1.66 0L2 12.65"/>',
@@ -536,6 +537,117 @@ def radio_group(options: list[tuple[str, str]], default: str) -> tuple[QHBoxLayo
 
 def checked_key(g: QButtonGroup) -> str:
     return g.checkedButton().property("key")
+
+
+# ───────────────────────────── 0. PDF 보기 ─────────────────────────────
+
+class ViewPage(QWidget):
+    """PDF를 가볍게 열어 보는 기능의 첫 화면. 파일을 고르면 큰 보기 창이 열린다."""
+    open_requested = Signal(str)
+
+    def __init__(self):
+        super().__init__()
+        self.setAcceptDrops(True)
+        outer = QVBoxLayout(self)
+        outer.setContentsMargins(0, 0, 0, 0)
+        scroll = QScrollArea()
+        scroll.setWidgetResizable(True)
+        scroll.setFrameShape(QFrame.NoFrame)
+        body = QWidget()
+        body.setObjectName("body")
+        scroll.setWidget(body)
+        outer.addWidget(scroll)
+        v = QVBoxLayout(body)
+        v.setContentsMargins(36, 30, 36, 24)
+        v.setSpacing(16)
+        h = QLabel("PDF 보기")
+        h.setObjectName("h1")
+        v.addWidget(h)
+        v.addWidget(hint("PDF를 큰 창에서 가볍게 열어 봅니다. 확대·축소, 쪽 넘기기, 글자 찾기, 인쇄를 할 수 있고, "
+                         "보던 파일을 가리기·한글에 붙여넣기·페이지 정리로 바로 보낼 수 있어요. 쪽이 많아도 "
+                         "화면에 보이는 쪽만 그때그때 그려서 가볍게 열려요."))
+
+        c, cv = card("PDF 열기")
+        drop = QFrame()
+        drop.setObjectName("drop")
+        dl = QVBoxLayout(drop)
+        dl.setContentsMargins(16, 26, 16, 26)
+        ic = QLabel()
+        ic.setPixmap(icon_pixmap("view", PINK, 34))
+        ic.setAlignment(Qt.AlignCenter)
+        msg = QLabel("PDF 파일을 여기에 끌어다 놓거나")
+        msg.setAlignment(Qt.AlignCenter)
+        msg.setObjectName("muted")
+        btn = QPushButton("PDF 열기")
+        btn.setObjectName("primary")
+        btn.setCursor(Qt.PointingHandCursor)
+        btn.clicked.connect(self.browse)
+        dl.addWidget(ic)
+        dl.addWidget(msg)
+        row = QHBoxLayout()
+        row.addStretch()
+        row.addWidget(btn)
+        row.addStretch()
+        dl.addLayout(row)
+        cv.addWidget(drop)
+        v.addWidget(c)
+
+        c, cv = card("최근에 연 파일")
+        self.recent = QListWidget()
+        self.recent.setObjectName("files")
+        self.recent.setMinimumHeight(120)
+        self.recent.setMaximumHeight(260)
+        self.recent.itemActivated.connect(lambda it: self.open_requested.emit(it.data(Qt.UserRole)))
+        cv.addWidget(self.recent)
+        row = QHBoxLayout()
+        self.recent_lbl = hint("두 번 누르면 열려요.")
+        row.addWidget(self.recent_lbl, 1)
+        b = QPushButton("목록 비우기")
+        b.setObjectName("small")
+        b.setCursor(Qt.PointingHandCursor)
+        b.clicked.connect(lambda: (viewer.clear_recent(), self.refresh()))
+        row.addWidget(b)
+        cv.addLayout(row)
+        v.addWidget(c)
+
+        c, cv = card("이렇게 쓰면 편해요")
+        cv.addWidget(hint("• 확대·축소: Ctrl을 누른 채 마우스 휠, 또는 Ctrl + / Ctrl -  (Ctrl 0은 너비 맞춤)<br>"
+                          "• 쪽 이동: PageUp·PageDown, 위쪽 칸에 쪽 번호를 넣고 Enter<br>"
+                          "• 글자 찾기: Ctrl F, 다음은 Enter 또는 F3<br>"
+                          "• 인쇄: Ctrl P (프린터와 인쇄할 쪽을 고를 수 있어요)<br>"
+                          "• 전체 화면: F11, 나갈 때는 Esc<br>"
+                          "• PDF 파일을 두 번 눌러 바로 열려면: 파일에서 오른쪽 단추 → 연결 프로그램 → SkonPDF"))
+        v.addWidget(c)
+        v.addStretch()
+        self.refresh()
+
+    def refresh(self):
+        self.recent.clear()
+        for p in viewer.recent_files():
+            it = QListWidgetItem(f"{Path(p).name}    —    {Path(p).parent}")
+            it.setData(Qt.UserRole, p)
+            it.setToolTip(p)
+            self.recent.addItem(it)
+        self.recent_lbl.setText("두 번 누르면 열려요." if self.recent.count() else "아직 연 파일이 없어요.")
+
+    def showEvent(self, e):
+        super().showEvent(e)
+        self.refresh()
+
+    def browse(self):
+        f, _ = QFileDialog.getOpenFileName(self, "PDF 열기", "", "PDF 파일 (*.pdf)")
+        if f:
+            self.open_requested.emit(f)
+
+    def dragEnterEvent(self, e):
+        if e.mimeData().hasUrls():
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        for u in e.mimeData().urls():
+            f = u.toLocalFile()
+            if f.lower().endswith(".pdf"):
+                self.open_requested.emit(f)
 
 
 # ───────────────────────────── 1. 분할 ─────────────────────────────
@@ -2274,6 +2386,7 @@ class PastePage(ToolPage):
 # ───────────────────────────── 메인 창 ─────────────────────────────
 
 TOOLS = [
+    ("view", "PDF 보기", "열기·확대·찾기·인쇄", ViewPage),
     ("split", "분할", "페이지 수로 나누기", SplitPage),
     ("extract", "페이지 추출", "필요한 페이지만 저장", ExtractPage),
     ("merge", "합치기", "여러 PDF 순서대로 결합", MergePage),
@@ -2413,7 +2526,10 @@ class MainWindow(QMainWindow):
             b = NavButton(ic, t, s)
             group.addButton(b, i)
             nv.addWidget(b)
-            self.stack.addWidget(cls())
+            page = cls()
+            if isinstance(page, ViewPage):
+                page.open_requested.connect(self.open_viewer)
+            self.stack.addWidget(page)
         nv.addStretch()
         group.idClicked.connect(self.stack.setCurrentIndex)
         group.button(0).setChecked(True)
@@ -2423,6 +2539,48 @@ class MainWindow(QMainWindow):
         h.addWidget(self.stack, 1)
         _tidy_spinboxes(self)
         self._threads = []
+        self._viewers = []
+
+    # ── PDF 보기 창 ──
+    def open_viewer(self, path: str | None = None):
+        win = viewer.ViewerWindow()
+        if path and not win.open_file(path):
+            win.deleteLater()
+            return None
+        win.send_to.connect(self.send_to)
+        win.opened.connect(lambda _p: self._refresh_view_page())
+        win.destroyed.connect(lambda _=None, w=win: self._viewers.remove(w) if w in self._viewers else None)
+        self._viewers.append(win)
+        win.showMaximized()
+        win.raise_()
+        win.activateWindow()
+        self._refresh_view_page()
+        return win
+
+    def _refresh_view_page(self):
+        for i in range(self.stack.count()):
+            w = self.stack.widget(i)
+            if isinstance(w, ViewPage):
+                w.refresh()
+
+    def send_to(self, key: str, path: str):
+        """보기 창에서 보던 PDF를 다른 기능 화면으로 넘긴다."""
+        cls = {"redact": RedactPage, "paste": PastePage, "organize": OrganizePage, "ocr": OcrPage}.get(key)
+        for i in range(self.stack.count()):
+            w = self.stack.widget(i)
+            if cls is not None and isinstance(w, cls):
+                self.nav_group.button(i).setChecked(True)
+                self.stack.setCurrentIndex(i)
+                if self.isMinimized():
+                    self.showNormal()
+                self.raise_()
+                self.activateWindow()
+                if isinstance(w, PastePage):
+                    w.set_file(path)
+                else:
+                    w.files.clear()
+                    w.files.add([path])
+                return
 
     def open_paste(self, path: str):
         for i in range(self.stack.count()):
@@ -2592,6 +2750,9 @@ def main():
         app.setWindowIcon(QIcon(str(ico)))
     w = MainWindow()
     w.show()
+    pdfs = [a for a in sys.argv[1:] if a.lower().endswith(".pdf") and Path(a).exists()]
+    for a in pdfs:  # "SkonPDF.exe 파일.pdf"(PDF를 두 번 눌러 연 경우)는 바로 보기 창으로
+        w.open_viewer(a)
     if getattr(sys, "frozen", False):  # 설치된 프로그램에서만 시작할 때 자동 확인
         w.check_update(manual=False)
     sys.exit(app.exec())

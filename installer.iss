@@ -7,6 +7,8 @@
 #endif
 
 [Setup]
+; 연결 프로그램 등록이 바로 보이게 탐색기에 알린다
+ChangesAssociations=yes
 AppId={{7B6C2E1A-4F3D-4C8E-9A51-2D7E3B9C6F10}
 AppName=SkonPDF
 AppVersion={#AppVersion}
@@ -63,6 +65,14 @@ Name: "{autodesktop}\SkonPDF"; Filename: "{app}\SkonPDF.exe"; Tasks: desktopicon
 Root: HKCU; Subkey: "Software\HNC\HwpAutomation\Modules"; ValueType: string; \
   ValueName: "FilePathCheckerModule"; ValueData: "{app}\_internal\hwp_security\FilePathCheckerModuleExample.dll"; \
   Flags: uninsdeletevalue
+; PDF 파일의 '연결 프로그램' 목록에 SkonPDF를 넣는다(기본 프로그램은 바꾸지 않음 — 쓰는 분이 고를 때만)
+Root: HKA; Subkey: "Software\Classes\SkonPDF.pdf"; ValueType: string; ValueName: ""; ValueData: "PDF 문서 (SkonPDF)"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\SkonPDF.pdf\DefaultIcon"; ValueType: string; ValueName: ""; ValueData: "{app}\SkonPDF.exe,0"
+Root: HKA; Subkey: "Software\Classes\SkonPDF.pdf\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\SkonPDF.exe"" ""%1"""
+Root: HKA; Subkey: "Software\Classes\.pdf\OpenWithProgids"; ValueType: string; ValueName: "SkonPDF.pdf"; ValueData: ""; Flags: uninsdeletevalue
+Root: HKA; Subkey: "Software\Classes\Applications\SkonPDF.exe"; ValueType: string; ValueName: "FriendlyAppName"; ValueData: "SkonPDF"; Flags: uninsdeletekey
+Root: HKA; Subkey: "Software\Classes\Applications\SkonPDF.exe\SupportedTypes"; ValueType: string; ValueName: ".pdf"; ValueData: ""
+Root: HKA; Subkey: "Software\Classes\Applications\SkonPDF.exe\shell\open\command"; ValueType: string; ValueName: ""; ValueData: """{app}\SkonPDF.exe"" ""%1"""
 
 [Run]
 Filename: "{app}\SkonPDF.exe"; Description: "SkonPDF 실행"; Flags: nowait postinstall skipifsilent

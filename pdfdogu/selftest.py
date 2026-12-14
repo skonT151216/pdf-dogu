@@ -42,6 +42,8 @@ def run(out_file: str) -> int:
     tmp = Path(tempfile.mkdtemp(prefix="skonpdf_selftest_"))
     try:
         from . import ocr, pastetext
+        from PySide6.QtPrintSupport import QPrinter  # PDF 보기의 인쇄 기능이 묶였는지
+        lines.append(f"print support: {QPrinter.__name__}")
         lines.append(f"languages: {ocr.available_languages()}")
         lines.append(f"korean: {ocr.check_korean()}")
         scan = tmp / "scan.pdf"
