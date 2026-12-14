@@ -614,7 +614,7 @@ class ViewPage(QWidget):
         cv.addWidget(hint("• 확대·축소: Ctrl을 누른 채 마우스 휠, 또는 Ctrl + / Ctrl -  (Ctrl 0은 너비 맞춤)<br>"
                           "• 쪽 이동: PageUp·PageDown, 위쪽 칸에 쪽 번호를 넣고 Enter<br>"
                           "• 글자 찾기: Ctrl F, 다음은 Enter 또는 F3<br>"
-                          "• 인쇄: Ctrl P (프린터와 인쇄할 쪽을 고를 수 있어요)<br>"
+                          "• 인쇄: Ctrl P (찍힐 모양을 미리 보며 쪽 범위·모아 찍기·흑백·양면을 고를 수 있어요)<br>"
                           "• 전체 화면: F11, 나갈 때는 Esc<br>"
                           "• PDF 파일을 두 번 눌러 바로 열려면: 파일에서 오른쪽 단추 → 연결 프로그램 → SkonPDF"))
         v.addWidget(c)

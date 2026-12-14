@@ -18,11 +18,10 @@ from pathlib import Path
 
 import pymupdf as fitz
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSettings, QSize, Qt, QTimer, Signal
-from PySide6.QtGui import (QColor, QIcon, QImage, QKeySequence, QPainter, QPixmap, QShortcut,
-                           QTransform)
+from PySide6.QtGui import QColor, QIcon, QImage, QKeySequence, QPainter, QPixmap, QShortcut
 from PySide6.QtWidgets import (QAbstractItemView, QAbstractScrollArea, QApplication, QComboBox,
                                QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLayout, QLineEdit,
-                               QListWidget, QListWidgetItem, QMenu, QMessageBox, QProgressDialog,
+                               QListWidget, QListWidgetItem, QMenu, QMessageBox,
                                QPushButton, QSplitter, QToolButton, QVBoxLayout, QWidget)
 
 APP_NAME = "SkonPDF"
@@ -101,6 +100,7 @@ class PagesView(QAbstractScrollArea):
         self.hits: dict[int, list] = {}              # pno -> [화면 좌표로 바꾸기 전 사각형(보이는 방향 pt)]
         self.current_hit: tuple | None = None        # (pno, idx)
         self.cur = 0
+        self.placeholder = "{}쪽"
         self._want: list[int] = []
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
@@ -309,10 +309,7 @@ class PagesView(QAbstractScrollArea):
             if key in self.cache:
                 continue
             try:
-                page = self.doc.load_page(pno)
-                mat = fitz.Matrix(key[1], key[1]).prerotate(self.rot)
-                pix = page.get_pixmap(matrix=mat, alpha=False, annots=True)
-                pm = _pix_to_qpixmap(pix, self._dpr())
+                pm = self.render_page(pno, key[1])
             except Exception:
                 pm = None
             if pm is not None:
@@ -320,6 +317,13 @@ class PagesView(QAbstractScrollArea):
             self.viewport().update()
         if self._want:
             self._timer.start()
+
+    def render_page(self, pno: int, scale: float) -> QPixmap:
+        """한 쪽을 그린다(미리보기 창은 이것을 바꿔 '찍힐 종이'를 그린다)."""
+        page = self.doc.load_page(pno)
+        mat = fitz.Matrix(scale, scale).prerotate(self.rot)
+        pix = page.get_pixmap(matrix=mat, alpha=False, annots=True)
+        return _pix_to_qpixmap(pix, self._dpr())
 
     def _remember(self, key, pm: QPixmap):
         n = pm.width() * pm.height() * 4
@@ -370,7 +374,7 @@ class PagesView(QAbstractScrollArea):
                 p.drawPixmap(r, pm)
             else:
                 p.setPen(QColor("#94a3b8"))
-                p.drawText(r, Qt.AlignCenter, f"{pno + 1}쪽")
+                p.drawText(r, Qt.AlignCenter, self.placeholder.format(pno + 1))
             for i, hr in enumerate(self.hits.get(pno, ())):
                 cur = self.current_hit == (pno, i)
                 p.fillRect(self._to_view(pno, hr).adjusted(-1, -1, 1, 1),
@@ -438,77 +442,6 @@ class PagesView(QAbstractScrollArea):
             self.go_to(self.cur - 1)
         else:
             super().keyPressEvent(e)
-
-
-# ───────────────────────────── 인쇄 ─────────────────────────────
-
-def print_document(parent, doc: "fitz.Document", current: int, title: str, only: bool = False) -> str | None:
-    """인쇄 창을 띄워 고른 쪽을 인쇄한다. only면 지금 쪽만 고른 채로 연다. 결과 안내 문구(취소면 None)."""
-    from PySide6.QtPrintSupport import QAbstractPrintDialog, QPrintDialog, QPrinter
-    printer = QPrinter(QPrinter.HighResolution)
-    printer.setDocName(title)
-    n = doc.page_count
-    printer.setFromTo(1, n)
-    if only:
-        printer.setPrintRange(QPrinter.CurrentPage)
-    dlg = QPrintDialog(printer, parent)
-    dlg.setWindowTitle(f"{APP_NAME} — 인쇄")
-    dlg.setOptions(QAbstractPrintDialog.PrintPageRange | QAbstractPrintDialog.PrintCurrentPage
-                   | QAbstractPrintDialog.PrintToFile | QAbstractPrintDialog.PrintShowPageSize
-                   | QAbstractPrintDialog.PrintCollateCopies)
-    dlg.setMinMax(1, n)
-    if dlg.exec() != QPrintDialog.Accepted:
-        return None
-    return print_pages(parent, doc, printer, pages_from_printer(printer, n, current))
-
-
-def pages_from_printer(printer, n: int, current: int) -> list[int]:
-    from PySide6.QtPrintSupport import QPrinter
-    rng = printer.printRange()
-    if rng == QPrinter.CurrentPage:
-        return [current]
-    if rng == QPrinter.PageRange and printer.fromPage() > 0:
-        a, b = printer.fromPage(), printer.toPage() or n
-        return list(range(max(1, a) - 1, min(n, b)))
-    return list(range(n))
-
-
-def print_pages(parent, doc, printer, pages: list[int]) -> str:
-    """쪽마다 프린터 해상도(최대 300dpi)로 그려 용지에 맞춰 찍는다. 가로 쪽은 용지 방향에 맞게 돌린다."""
-    dpi = max(150, min(300, printer.resolution()))
-    prog = QProgressDialog("인쇄할 쪽을 준비하는 중…", "취소", 0, len(pages), parent)
-    prog.setWindowTitle(APP_NAME)
-    prog.setWindowModality(Qt.WindowModal)
-    prog.setMinimumDuration(300)
-    painter = QPainter()
-    if not painter.begin(printer):
-        prog.close()
-        raise RuntimeError("프린터를 시작하지 못했어요. 프린터가 켜져 있는지 확인해 주세요.")
-    try:
-        for i, pno in enumerate(pages):
-            if prog.wasCanceled():
-                printer.abort()
-                return "인쇄를 취소했어요."
-            prog.setValue(i)
-            prog.setLabelText(f"{i + 1}/{len(pages)}쪽 보내는 중…")
-            QApplication.processEvents()
-            if i:
-                printer.newPage()
-            page = doc.load_page(pno)
-            pix = page.get_pixmap(matrix=fitz.Matrix(dpi / 72, dpi / 72), alpha=False, annots=True)
-            img = QImage(pix.samples, pix.width, pix.height, pix.stride, QImage.Format_RGB888).copy()
-            area = painter.viewport()
-            if (img.width() > img.height()) != (area.width() > area.height()) and img.width() != img.height():
-                img = img.transformed(QTransform().rotate(90))
-            sz = img.size().scaled(area.size(), Qt.KeepAspectRatio)
-            target = QRect(area.x() + (area.width() - sz.width()) // 2,
-                           area.y() + (area.height() - sz.height()) // 2, sz.width(), sz.height())
-            painter.drawImage(target, img)
-        prog.setValue(len(pages))
-    finally:
-        painter.end()
-        prog.close()
-    return f"{len(pages)}쪽을 인쇄로 보냈어요."
 
 
 # ───────────────────────────── 보기 창 ─────────────────────────────
@@ -582,7 +515,7 @@ class ViewerWindow(QWidget):
         self._hit_list: list[tuple[int, int]] = []
         self._want_hit = False
 
-        for seq, fn in [(QKeySequence.Find, self._focus_search), (QKeySequence.Print, self.print_doc),
+        for seq, fn in [(QKeySequence.Find, self._focus_search), (QKeySequence.Print, lambda: self.print_doc()),
                         (QKeySequence.Open, self.open_dialog), (QKeySequence.ZoomIn, lambda: self.view.step_zoom(1)),
                         ("Ctrl+=", lambda: self.view.step_zoom(1)), (QKeySequence.ZoomOut, lambda: self.view.step_zoom(-1)),
                         ("Ctrl+0", lambda: self.view.set_fit("width")), ("F11", self.toggle_full),
@@ -677,7 +610,7 @@ class ViewerWindow(QWidget):
             menu.addAction(label, lambda k=key: self._send(k))
         self.send_btn.setMenu(menu)
         h.addWidget(self.send_btn)
-        self.print_btn = self._btn("인쇄", "인쇄 (Ctrl+P)", self.print_doc, "primary")
+        self.print_btn = self._btn("인쇄", "미리 보며 인쇄 (Ctrl+P)", lambda: self.print_doc(), "primary")
         self.print_btn.setStyleSheet("padding: 7px 22px;")
         h.addWidget(self.print_btn)
 
@@ -947,16 +880,16 @@ class ViewerWindow(QWidget):
 
     # ── 그 밖 ──
     def print_doc(self, only: int | None = None):
+        """미리보기 인쇄 창을 연다(찍힐 모양을 보며 프린터·쪽·모아 찍기를 고른다)."""
         if not self.doc:
             return
-        try:
-            res = print_document(self, self.doc, self.view.cur if only is None else only,
-                                 Path(self.path).name, only=only is not None)
-        except Exception as e:
-            QMessageBox.warning(self, APP_NAME, f"인쇄하지 못했어요.\n\n{e}")
-            return
-        if res:
-            self.msg.setText(res)
+        from .printprev import PrintPreview
+        cur = self.view.cur if only is None else only
+        dlg = PrintPreview(self.doc, Path(self.path).name, cur, only_current=only is not None,
+                           parent=self)
+        dlg.exec()
+        if dlg.result_msg:
+            self.msg.setText(dlg.result_msg)
 
     def _page_menu(self, pno: int, pos: QPoint):
         m = QMenu(self)
