@@ -2733,7 +2733,9 @@ class UpdateDialog(QDialog):
         v = QVBoxLayout(self)
         v.setContentsMargins(20, 18, 20, 16)
         v.setSpacing(10)
-        head = QLabel(f"<b>{APP_NAME} 새 버전 {info['version']}</b>이 나왔어요. (지금 {__version__})")
+        n = len(info.get("versions") or [])
+        more = f" 그 사이 {n}번 바뀌어서, 건너뛰는 버전의 바뀐 점도 함께 보여 드려요." if n > 1 else ""
+        head = QLabel(f"<b>{APP_NAME} 새 버전 {info['version']}</b>이 나왔어요. (지금 {__version__}){more}")
         head.setWordWrap(True)
         v.addWidget(head)
         v.addWidget(QLabel("바뀐 점"))
