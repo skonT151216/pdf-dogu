@@ -22,7 +22,7 @@ from PySide6.QtGui import QColor, QIcon, QImage, QKeySequence, QPainter, QPixmap
 from PySide6.QtWidgets import (QAbstractItemView, QAbstractScrollArea, QApplication, QComboBox,
                                QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLayout, QLineEdit,
                                QListWidget, QListWidgetItem, QMenu, QMessageBox,
-                               QPushButton, QSplitter, QToolButton, QVBoxLayout, QWidget)
+                               QPushButton, QSplitter, QStyle, QToolButton, QVBoxLayout, QWidget)
 
 APP_NAME = "SkonPDF"
 PX_PER_PT = 96 / 72          # 100%일 때 1pt를 화면 몇 px로 볼지
@@ -102,6 +102,7 @@ class PagesView(QAbstractScrollArea):
         self.cur = 0
         self.placeholder = "{}쪽"
         self._want: list[int] = []
+        self._keep: set = set()
         self._timer = QTimer(self)
         self._timer.setSingleShot(True)
         self._timer.setInterval(0)
@@ -121,6 +122,7 @@ class PagesView(QAbstractScrollArea):
         self.doc = doc
         self.cache.clear()
         self.cache_bytes = 0
+        self._keep = set()
         self.best.clear()
         self.hits.clear()
         self.current_hit = None
@@ -141,8 +143,12 @@ class PagesView(QAbstractScrollArea):
     def _fit_zoom(self) -> float:
         if not self.sizes:
             return 1.0
-        vw = max(100, self.viewport().width() - 2 * MARGIN)
-        vh = max(100, self.viewport().height() - 2 * MARGIN)
+        # 스크롤 막대가 생기고 없어질 때마다 크기가 바뀌어 확대가 왔다 갔다 하지 않도록,
+        # 막대와 상관없는 크기(세로 막대는 늘 있다고, 가로 막대는 없다고 보고)로 계산한다.
+        full = self.maximumViewportSize()
+        bar = self.style().pixelMetric(QStyle.PM_ScrollBarExtent, None, self)
+        vw = max(100, full.width() - bar - 2 * MARGIN)
+        vh = max(100, full.height() - 2 * MARGIN)
         swap = self.rot in (90, 270)
         w, h = self.sizes[min(self.cur, len(self.sizes) - 1)]
         if swap:
@@ -292,9 +298,12 @@ class PagesView(QAbstractScrollArea):
         if b < a:
             return
         order = list(range(a, b + 1))
-        for extra in (b + 1, a - 1, b + 2):           # 바로 다음·앞 쪽은 미리
-            if 0 <= extra < len(self.tops):
+        room = CACHE_BYTES - sum(self._bytes(p) for p in order)
+        for extra in (b + 1, a - 1, b + 2):           # 바로 다음·앞 쪽은 자리가 남을 때만 미리
+            if 0 <= extra < len(self.tops) and self._bytes(extra) <= room:
                 order.append(extra)
+                room -= self._bytes(extra)
+        self._keep = {self._key(p) for p in range(a, b + 1)}
         self._want = [p for p in order if self._key(p) not in self.cache]
         if self._want and not self._timer.isActive():
             self._timer.start()
@@ -317,6 +326,16 @@ class PagesView(QAbstractScrollArea):
             self.viewport().update()
         if self._want:
             self._timer.start()
+        else:                                          # 다 그렸는데 보이는 쪽이 비어 있으면 한 번 더
+            a, b = self._visible_range()
+            if any(self._key(p) not in self.cache for p in range(a, b + 1)):
+                self._schedule()
+
+    def _bytes(self, pno: int) -> int:
+        """이 쪽을 지금 배율로 그렸을 때 차지할 메모리(대략)."""
+        s = self._key(pno)[1]
+        w, h = self.sizes[pno]
+        return int(w * s) * int(h * s) * 4
 
     def render_page(self, pno: int, scale: float) -> QPixmap:
         """한 쪽을 그린다(미리보기 창은 이것을 바꿔 '찍힐 종이'를 그린다)."""
@@ -330,8 +349,13 @@ class PagesView(QAbstractScrollArea):
         self.cache[key] = pm
         self.cache_bytes += n
         self.best[key[0]] = key
-        while self.cache_bytes > CACHE_BYTES and len(self.cache) > 1:
-            k, old = self.cache.popitem(last=False)
+        if self.cache_bytes <= CACHE_BYTES:
+            return
+        keep = self._keep | {key}                     # 지금 화면에 보이는 쪽은 절대 버리지 않는다
+        for k in [k for k in self.cache if k not in keep]:
+            if self.cache_bytes <= CACHE_BYTES:
+                break
+            old = self.cache.pop(k)
             self.cache_bytes -= old.width() * old.height() * 4
             if self.best.get(k[0]) == k:
                 del self.best[k[0]]
