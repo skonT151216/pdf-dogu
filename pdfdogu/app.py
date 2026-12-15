@@ -2566,6 +2566,19 @@ class MainWindow(QMainWindow):
         self._viewers = []
 
     # ── PDF 보기 창 ──
+    def receive_files(self, files: list):
+        """뒤에 켜진 SkonPDF가 넘긴 파일을 이 프로그램 안에서 연다."""
+        opened = False
+        for f in files:
+            if Path(f).exists() and self.open_viewer(f):
+                opened = True
+        if not opened:  # 파일 없이 다시 켠 경우: 켜져 있던 창을 앞으로
+            if self.isMinimized():
+                self.showNormal()
+            self.show()
+            self.raise_()
+            self.activateWindow()
+
     def open_viewer(self, path: str | None = None):
         win = viewer.ViewerWindow()
         if path and not win.open_file(path):
@@ -2578,6 +2591,12 @@ class MainWindow(QMainWindow):
         win.showMaximized()
         win.raise_()
         win.activateWindow()
+        if os.name == "nt":  # 다른 프로그램 뒤에 숨지 않도록 맨 앞으로
+            try:
+                import ctypes
+                ctypes.windll.user32.SetForegroundWindow(int(win.winId()))
+            except Exception:
+                pass
         self._refresh_view_page()
         return win
 
@@ -2783,6 +2802,11 @@ def main():
             pass
     app = QApplication(sys.argv)
     app.setApplicationName(APP_NAME)
+    from . import single
+    pdfs = [str(Path(a).resolve()) for a in sys.argv[1:] if a.lower().endswith(".pdf") and Path(a).exists()]
+    inst = single.Instance()
+    if not inst.first and single.send(pdfs):  # 이미 켜진 SkonPDF가 있으면 그쪽에서 연다
+        sys.exit(0)
     font = QFont("Malgun Gothic" if os.name == "nt" else "Noto Sans CJK KR")
     font.setPointSizeF(10)
     app.setFont(font)
@@ -2792,7 +2816,7 @@ def main():
         app.setWindowIcon(QIcon(str(ico)))
     w = MainWindow()
     w.show()
-    pdfs = [a for a in sys.argv[1:] if a.lower().endswith(".pdf") and Path(a).exists()]
+    inst.files_received.connect(w.receive_files)
     for a in pdfs:  # "SkonPDF.exe 파일.pdf"(PDF를 두 번 눌러 연 경우)는 바로 보기 창으로
         w.open_viewer(a)
     if getattr(sys, "frozen", False):  # 설치된 프로그램에서만 시작할 때 자동 확인

@@ -70,6 +70,9 @@ def run(out_file: str) -> int:
     try:
         from . import annotate, ocr, pastetext, updater
         from PySide6.QtPrintSupport import QPrinter  # PDF 보기의 인쇄 기능이 묶였는지
+        from . import single
+        from PySide6.QtNetwork import QLocalServer  # 한 번만 켜지기 기능이 묶였는지
+        lines.append(f"single: {single.SERVER} ({QLocalServer.__name__})")
         lines.append(f"print support: {QPrinter.__name__}, updater: {updater.__name__}")
         lines.append("annotate: " + _check_annotate(tmp, annotate))
         lines.append(f"languages: {ocr.available_languages()}")
