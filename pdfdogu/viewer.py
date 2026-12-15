@@ -19,7 +19,8 @@ from pathlib import Path
 import pymupdf as fitz
 from PySide6.QtCore import QPoint, QPointF, QRect, QRectF, QSettings, QSize, Qt, QTimer, Signal
 from PySide6.QtGui import QColor, QIcon, QImage, QKeySequence, QPainter, QPixmap, QShortcut
-from PySide6.QtWidgets import (QAbstractItemView, QAbstractScrollArea, QApplication, QComboBox,
+from PySide6.QtWidgets import (QAbstractItemView, QAbstractScrollArea, QApplication, QComboBox, QTabWidget,
+                               QTreeWidget, QTreeWidgetItem,
                                QFileDialog, QFrame, QHBoxLayout, QInputDialog, QLabel, QLayout, QLineEdit,
                                QListWidget, QListWidgetItem, QMenu, QMessageBox,
                                QPushButton, QSplitter, QStyle, QToolButton, QVBoxLayout, QWidget)
@@ -112,6 +113,8 @@ class PagesView(QAbstractScrollArea):
         self._settle.setInterval(120)
         self._settle.timeout.connect(self._schedule)
         self._drag: QPoint | None = None
+        self.tool = None                             # 표시 도구(형광펜 등). 있으면 마우스를 먼저 넘긴다
+        self.menu_pos = QPointF()
         self.verticalScrollBar().valueChanged.connect(self._scrolled)
         self.horizontalScrollBar().valueChanged.connect(lambda _: self.viewport().update())
         self.verticalScrollBar().setSingleStep(40)
@@ -371,6 +374,37 @@ class PagesView(QAbstractScrollArea):
             return self.cache[k], False
         return None, False
 
+    def px_per_pt(self) -> float:
+        return PX_PER_PT
+
+    def page_at(self, pos: QPointF) -> int | None:
+        """화면 위 점이 놓인 쪽(쪽 밖이면 None)."""
+        if not self.tops:
+            return None
+        y = pos.y() + self.verticalScrollBar().value()
+        pno = max(0, bisect.bisect_right(self.tops, y) - 1)
+        return pno if QRectF(self.page_rect(pno)).contains(pos) else None
+
+    def to_page(self, pno: int, pos: QPointF) -> "fitz.Point":
+        """화면 위 점 → 그 쪽의 보이는 방향 pt 좌표."""
+        w, h = self.sizes[pno]
+        s = self.zoom * PX_PER_PT
+        m = fitz.Matrix(s, s).prerotate(self.rot)
+        box = fitz.Rect(0, 0, w, h) * m
+        pr = self.page_rect(pno)
+        q = fitz.Point(pos.x() - pr.x() + box.x0, pos.y() - pr.y() + box.y0)
+        pt = q * ~m
+        return fitz.Point(min(max(pt.x, 0), w), min(max(pt.y, 0), h))
+
+    def invalidate(self, pno: int):
+        """이 쪽을 다시 그리게 한다(표시를 넣거나 지웠을 때)."""
+        for k in [k for k in self.cache if k[0] == pno]:
+            pm = self.cache.pop(k)
+            self.cache_bytes -= pm.width() * pm.height() * 4
+        self.best.pop(pno, None)
+        self.viewport().update()
+        self._schedule()
+
     def page_rect(self, pno: int) -> QRect:
         dw, dh = self.dims[pno]
         return QRect(self._page_x(pno), self.tops[pno] - self.verticalScrollBar().value(), dw, dh)
@@ -403,6 +437,8 @@ class PagesView(QAbstractScrollArea):
                 cur = self.current_hit == (pno, i)
                 p.fillRect(self._to_view(pno, hr).adjusted(-1, -1, 1, 1),
                            QColor(249, 115, 22, 120) if cur else QColor(250, 204, 21, 110))
+        if self.tool is not None:
+            self.tool.paint(p)
         p.end()
 
     # ── 마우스·크기 ──
@@ -415,6 +451,9 @@ class PagesView(QAbstractScrollArea):
             self._schedule()
 
     def wheelEvent(self, e):
+        if self.tool is not None and self.tool.wheel(e):
+            e.accept()
+            return
         if e.modifiers() & Qt.ControlModifier:
             d = e.angleDelta().y()
             if d:
@@ -424,12 +463,17 @@ class PagesView(QAbstractScrollArea):
         super().wheelEvent(e)
 
     def mousePressEvent(self, e):
+        self.setFocus()
+        if self.tool is not None and self.tool.press(e):
+            return
         if e.button() == Qt.LeftButton:
             self._drag = e.position().toPoint()
             self.viewport().setCursor(Qt.ClosedHandCursor)
         super().mousePressEvent(e)
 
     def mouseMoveEvent(self, e):
+        if self._drag is None and self.tool is not None and self.tool.move(e):
+            return
         if self._drag is not None:
             pt = e.position().toPoint()
             d = pt - self._drag
@@ -439,15 +483,23 @@ class PagesView(QAbstractScrollArea):
         super().mouseMoveEvent(e)
 
     def mouseReleaseEvent(self, e):
+        if self._drag is None and self.tool is not None and self.tool.release(e):
+            return
         self._drag = None
         self.viewport().setCursor(Qt.OpenHandCursor)
         super().mouseReleaseEvent(e)
+
+    def mouseDoubleClickEvent(self, e):
+        if self.tool is not None and self.tool.double(e):
+            return
+        super().mouseDoubleClickEvent(e)
 
     def contextMenuEvent(self, e):
         if not self.tops:
             return
         y = e.pos().y() + self.verticalScrollBar().value()
         pno = max(0, bisect.bisect_right(self.tops, y) - 1)
+        self.menu_pos = QPointF(e.pos())
         self.menu_requested.emit(pno, e.globalPos())
 
     def keyPressEvent(self, e):
@@ -516,11 +568,31 @@ class ViewerWindow(QWidget):
         self.view.page_changed.connect(self._page_changed)
         self.view.zoom_changed.connect(self._zoom_changed)
         self.view.menu_requested.connect(self._page_menu)
-        self.split.addWidget(self.thumbs)
+        self.toc = QTreeWidget()
+        self.toc.setObjectName("thumbs")
+        self.toc.setHeaderHidden(True)
+        self.toc.setIndentation(14)
+        self.toc.setWordWrap(True)
+        self.toc.itemActivated.connect(self._toc_go)
+        self.toc.itemClicked.connect(self._toc_go)
+        self.side = QTabWidget()
+        self.side.setDocumentMode(True)
+        self.side.setTabBarAutoHide(True)
+        self.side.addTab(self.thumbs, "쪽")
+        self.side.setMinimumWidth(170)
+        self.side.setMaximumWidth(300)
+        self.side.currentChanged.connect(lambda _: self._thumb_timer.start())
+        self.split.addWidget(self.side)
         self.split.addWidget(self.view)
         self.split.setStretchFactor(1, 1)
         self.split.setSizes([200, 1200])
         v.addWidget(self.split, 1)
+        from .annotate import AnnotBar, Annotator
+        self.ann = Annotator(self)
+        self.ann.changed.connect(self._update_title)
+        self.annbar = AnnotBar(self.ann)
+        self.annbar.setVisible(False)
+        v.insertWidget(1, self.annbar)
 
         self.msg = QLabel("PDF 파일을 이 창에 끌어다 놓거나 '열기'를 누르세요.")
         self.msg.setObjectName("muted")
@@ -544,7 +616,9 @@ class ViewerWindow(QWidget):
                         ("Ctrl+=", lambda: self.view.step_zoom(1)), (QKeySequence.ZoomOut, lambda: self.view.step_zoom(-1)),
                         ("Ctrl+0", lambda: self.view.set_fit("width")), ("F11", self.toggle_full),
                         ("F3", lambda: self.find_step(1)), ("Shift+F3", lambda: self.find_step(-1)),
-                        ("Ctrl+W", self.close)]:
+                        ("Ctrl+W", self.close), (QKeySequence.Save, self._save_shortcut),
+                        ("Ctrl+Shift+S", lambda: self.doc and self.ann.save_as()),
+                        (QKeySequence.Undo, lambda: self.doc and self.ann.undo_last())]:
             QShortcut(QKeySequence(seq), self, activated=fn)
         QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self._escape)
         self._set_enabled(False)
@@ -619,6 +693,11 @@ class ViewerWindow(QWidget):
         for w in (self.find_edit, self.fprev_btn, self.fnext_btn, self.find_lbl):
             h.addWidget(w)
         h.addStretch()
+        self.mark_btn = self._btn("✏ 표시하기", "형광펜·밑줄·메모·서명·도장 넣기", self._toggle_mark)
+        self.mark_btn.setCheckable(True)
+        self.mark_btn.setStyleSheet("QPushButton:checked { background: #fce7f3; border: 1px solid #ec4899;"
+                                    " color: #9d174d; font-weight: 700; }")
+        h.addWidget(self.mark_btn)
         self.full_btn = self._btn("전체 화면", "화면 가득 보기 (F11, 나갈 때 Esc)", self.toggle_full)
         h.addWidget(self.full_btn)
         self.send_btn = QToolButton()
@@ -657,7 +736,7 @@ class ViewerWindow(QWidget):
     def _set_enabled(self, on: bool):
         for w in (self.prev_btn, self.page_edit, self.next_btn, self.zout_btn, self.zoom_box, self.zin_btn,
                   self.rot_btn, self.find_edit, self.fprev_btn, self.fnext_btn, self.send_btn, self.print_btn,
-                  self.side_btn, self.full_btn):
+                  self.side_btn, self.full_btn, self.mark_btn):
             w.setEnabled(on)
 
     # ── 열기 ──
@@ -668,11 +747,15 @@ class ViewerWindow(QWidget):
             self.open_file(f)
 
     def open_file(self, path: str) -> bool:
+        if self.doc is not None and not self.ann.ask_save("다른 PDF를 열기"):
+            return False
         doc = open_document(path, self)
         if doc is None:
             return False
         if self.doc is not None:
+            self._remember_pos()
             self.doc.close()
+        self.ann.reset()
         self.doc, self.path = doc, str(path)
         self._clear_search()
         self.view.set_document(doc)
@@ -688,6 +771,12 @@ class ViewerWindow(QWidget):
         self.msg.setText(f"{Path(path).name} · {n}쪽 · Ctrl+휠로 확대·축소, 끌어서 옮기기, F11 전체 화면")
         self._set_enabled(True)
         self._page_changed(0)
+        self._fill_toc()
+        self._update_title()
+        last = last_position(self.path)
+        if last and 0 < last[0] < n:
+            self.view.go_to(last[0])
+            self.msg.setText(f"{Path(path).name} · {n}쪽 · 지난번에 보던 {last[0] + 1}쪽부터 열었어요 (처음으로는 Home 키)")
         remember_recent(self.path)
         self.opened.emit(self.path)
         return True
@@ -704,6 +793,11 @@ class ViewerWindow(QWidget):
                 break
 
     def closeEvent(self, e):
+        if self.doc is not None and not self.ann.ask_save("창을 닫기"):
+            e.ignore()
+            return
+        if self.doc is not None:
+            self._remember_pos()
         self._search_timer.stop()
         self._thumb_timer.stop()
         self.view._timer.stop()
@@ -760,9 +854,89 @@ class ViewerWindow(QWidget):
             self._thumb_done.add(i)
 
     def _toggle_side(self):
-        self.thumbs.setVisible(not self.thumbs.isVisible())
-        if self.thumbs.isVisible():
+        self.side.setVisible(not self.side.isVisible())
+        if self.side.isVisible():
             self._thumb_timer.start()
+
+    # ── 목차 ──
+    def _fill_toc(self):
+        self.toc.clear()
+        try:
+            toc = self.doc.get_toc(simple=False)
+        except Exception:
+            toc = []
+        has = self.side.indexOf(self.toc) >= 0
+        if not toc:
+            if has:
+                self.side.removeTab(self.side.indexOf(self.toc))
+            return
+        parents: list[QTreeWidgetItem] = []
+        for row in toc[:3000]:
+            lvl, title, pg = row[0], row[1], row[2]
+            dest = row[3] if len(row) > 3 and isinstance(row[3], dict) else {}
+            it = QTreeWidgetItem([title.strip() or f"{pg}쪽"])
+            it.setToolTip(0, f"{title.strip()} ({pg}쪽)")
+            it.setData(0, Qt.UserRole, (pg - 1, dest.get("to")))
+            parents = parents[:max(0, lvl - 1)]
+            if parents:
+                parents[-1].addChild(it)
+            else:
+                self.toc.addTopLevelItem(it)
+            parents.append(it)
+        if self.toc.topLevelItemCount() <= 12:
+            self.toc.expandToDepth(0)
+        if not has:
+            self.side.addTab(self.toc, "목차")
+
+    def _toc_go(self, it: QTreeWidgetItem, _col: int = 0):
+        pno, to = it.data(0, Qt.UserRole) or (-1, None)
+        if not self.doc or not (0 <= pno < self.doc.page_count):
+            return
+        frac = 0.0
+        try:
+            if to is not None and self.view.rot == 0:
+                page = self.doc.load_page(pno)
+                y = (fitz.Point(to) * page.rotation_matrix).y
+                frac = min(max(y / page.rect.height, 0.0), 1.0)
+        except Exception:
+            frac = 0.0
+        vs = self.view.verticalScrollBar()
+        vs.setValue(round(self.view.tops[pno] + frac * self.view.dims[pno][1] - 24))
+        self.view._set_cur(pno)
+        self.view.setFocus()
+
+    # ── 표시하기 ──
+    def _toggle_mark(self):
+        on = self.mark_btn.isChecked()
+        self.annbar.setVisible(on)
+        if not on:
+            self.ann.set_mode("")
+        else:
+            self.msg.setText("형광펜·밑줄은 글자 위를 끌고, 메모는 넣을 곳을 누르세요. 표시를 오른쪽 단추로 누르면 지울 수 있어요.")
+
+    def _save_shortcut(self):
+        if self.doc is not None and self.ann.dirty:
+            self.ann.save()
+
+    def page_touched(self, pno: int):
+        self._thumb_done.discard(pno)
+        self._thumb_timer.start()
+
+    def _update_title(self):
+        if self.path:
+            mark = "● " if self.ann.dirty else ""
+            self.setWindowTitle(f"{mark}{Path(self.path).name} — {APP_NAME}")
+
+    def reopen_as(self, path: str):
+        """다른 이름으로 저장한 파일을 보던 쪽 그대로 다시 연다."""
+        cur = self.view.cur
+        self.ann.dirty = False
+        if self.open_file(path):
+            self.view.go_to(cur)
+
+    def _remember_pos(self):
+        if self.path and self.view.tops:
+            remember_position(self.path, self.view.cur)
 
     def _thumb_clicked(self, row: int):
         if row >= 0 and row != self.view.cur:
@@ -917,6 +1091,15 @@ class ViewerWindow(QWidget):
 
     def _page_menu(self, pno: int, pos: QPoint):
         m = QMenu(self)
+        hit = self.view.page_at(self.view.menu_pos)
+        if hit is not None and self.doc is not None:
+            a = self.ann.annot_at(hit, self.view.to_page(hit, self.view.menu_pos))
+            if a is not None:
+                xref = a[0]
+                if a[1] == fitz.PDF_ANNOT_FREE_TEXT:
+                    m.addAction("이 메모 고치기…", lambda: self.ann.edit_memo(hit, xref))
+                m.addAction("이 표시 지우기", lambda: self.ann.delete(hit, xref))
+                m.addSeparator()
         m.addAction(f"{pno + 1}쪽 글자 복사 (줄·표 정리해서)", lambda: self.copy_page_text(pno))
         m.addAction("끌어서 고른 부분만 복사하기…", lambda: self._send("paste"))
         m.addSeparator()
@@ -940,7 +1123,7 @@ class ViewerWindow(QWidget):
         return text
 
     def _send(self, key: str):
-        if self.path:
+        if self.path and self.ann.ask_save("다른 기능으로 보내기"):
             self.send_to.emit(key, self.path)
 
     def toggle_full(self):
@@ -953,7 +1136,10 @@ class ViewerWindow(QWidget):
         self.view.setFocus()
 
     def _escape(self):
-        if self.find_edit.hasFocus() and self.find_edit.text():
+        if self.ann.mode:
+            self.ann.set_mode("")
+            self.msg.setText("표시를 멈췄어요.")
+        elif self.find_edit.hasFocus() and self.find_edit.text():
             self.find_edit.clear()
             self.view.setFocus()
         elif self.isFullScreen():
@@ -977,3 +1163,34 @@ def remember_recent(path: str):
 
 def clear_recent():
     QSettings("SkonPDF", "SkonPDF").setValue("viewer/recent", [])
+
+
+# ───────────────────────────── 보던 쪽 기억 ─────────────────────────────
+
+def _pos_key(path: str) -> str:
+    return os.path.normcase(os.path.abspath(str(path)))
+
+
+def last_position(path: str) -> tuple[int] | None:
+    import json
+    try:
+        d = json.loads(QSettings("SkonPDF", "SkonPDF").value("viewer/positions", "{}") or "{}")
+        v = d.get(_pos_key(path))
+        return (int(v),) if v is not None else None
+    except Exception:
+        return None
+
+
+def remember_position(path: str, page: int):
+    import json
+    s = QSettings("SkonPDF", "SkonPDF")
+    try:
+        d = json.loads(s.value("viewer/positions", "{}") or "{}")
+    except Exception:
+        d = {}
+    k = _pos_key(path)
+    d.pop(k, None)
+    d[k] = int(page)
+    while len(d) > 200:                       # 오래된 것부터 버린다
+        d.pop(next(iter(d)))
+    s.setValue("viewer/positions", json.dumps(d, ensure_ascii=False))

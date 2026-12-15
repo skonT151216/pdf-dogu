@@ -16,7 +16,30 @@ from PySide6.QtWidgets import (
     QPlainTextEdit, QProgressBar, QProgressDialog, QPushButton, QRadioButton, QScrollArea, QSpinBox, QSplitter,
     QStackedWidget, QStyledItemDelegate, QStyleOptionViewItem, QTextBrowser, QVBoxLayout, QWidget)
 
-from . import __version__, core, extra, hwp, ocr, pastetext, updater, viewer
+from . import __version__, core, extra, hwp, pastetext, viewer
+
+
+class _Later:
+    """처음 쓸 때 불러오는 부품(프로그램이 빨리 켜지도록)."""
+
+    def __init__(self, name: str):
+        self._name = name
+        self._mod = None
+
+    def __getattr__(self, attr):
+        if self._mod is None:
+            import importlib
+            self._mod = importlib.import_module(f"{__package__}.{self._name}")
+        return getattr(self._mod, attr)
+
+
+ocr = _Later("ocr")
+updater = _Later("updater")
+
+
+def _bundle_hint():  # 설치 파일을 만들 때 위 부품도 함께 넣도록 알려 주는 용도(부르지 않음)
+    from . import ocr, updater
+    return ocr, updater
 
 APP_NAME = "SkonPDF"
 COPYRIGHT = "© 2026 SkonPDF"
@@ -615,6 +638,8 @@ class ViewPage(QWidget):
                           "• 쪽 이동: PageUp·PageDown, 위쪽 칸에 쪽 번호를 넣고 Enter<br>"
                           "• 글자 찾기: Ctrl F, 다음은 Enter 또는 F3<br>"
                           "• 인쇄: Ctrl P (찍힐 모양을 미리 보며 쪽 범위·모아 찍기·흑백·양면을 고를 수 있어요)<br>"
+                          "• 표시하기: 형광펜·밑줄·메모·서명·도장을 넣고 Ctrl S로 저장 (되돌리기 Ctrl Z)<br>"
+                          "• 목차가 있는 PDF는 왼쪽 '목차' 칸에서 장을 눌러 바로 가요. 다시 열면 보던 쪽부터 나와요<br>"
                           "• 전체 화면: F11, 나갈 때는 Esc<br>"
                           "• PDF 파일을 두 번 눌러 바로 열려면: 파일에서 오른쪽 단추 → 연결 프로그램 → SkonPDF"))
         v.addWidget(c)
@@ -2522,22 +2547,21 @@ class MainWindow(QMainWindow):
         self.stack = QStackedWidget()
         group = QButtonGroup(self)
         group.setExclusive(True)
+        self._pages: list[QWidget | None] = []
         for i, (ic, t, s, cls) in enumerate(TOOLS):
             b = NavButton(ic, t, s)
             group.addButton(b, i)
             nv.addWidget(b)
-            page = cls()
-            if isinstance(page, ViewPage):
-                page.open_requested.connect(self.open_viewer)
-            self.stack.addWidget(page)
+            self.stack.addWidget(QWidget())        # 기능 화면은 처음 누를 때 만든다(빨리 켜지도록)
+            self._pages.append(None)
         nv.addStretch()
-        group.idClicked.connect(self.stack.setCurrentIndex)
+        group.idClicked.connect(self.show_page)
         group.button(0).setChecked(True)
         self.nav_group = group
+        self.show_page(0)
 
         h.addWidget(side)
         h.addWidget(self.stack, 1)
-        _tidy_spinboxes(self)
         self._threads = []
         self._viewers = []
 
@@ -2557,39 +2581,57 @@ class MainWindow(QMainWindow):
         self._refresh_view_page()
         return win
 
+    def page(self, i: int) -> QWidget:
+        """i번째 기능 화면(아직 없으면 지금 만든다)."""
+        w = self._pages[i]
+        if w is None:
+            w = TOOLS[i][3]()
+            if isinstance(w, ViewPage):
+                w.open_requested.connect(self.open_viewer)
+            _tidy_spinboxes(w)
+            old = self.stack.widget(i)
+            self.stack.insertWidget(i, w)
+            self.stack.removeWidget(old)
+            old.deleteLater()
+            self._pages[i] = w
+        return w
+
+    def show_page(self, i: int):
+        self.stack.setCurrentWidget(self.page(i))
+
+    def _index_of(self, cls) -> int:
+        return next(i for i, t in enumerate(TOOLS) if t[3] is cls)
+
     def _refresh_view_page(self):
-        for i in range(self.stack.count()):
-            w = self.stack.widget(i)
+        for w in self._pages:
             if isinstance(w, ViewPage):
                 w.refresh()
 
     def send_to(self, key: str, path: str):
         """보기 창에서 보던 PDF를 다른 기능 화면으로 넘긴다."""
         cls = {"redact": RedactPage, "paste": PastePage, "organize": OrganizePage, "ocr": OcrPage}.get(key)
-        for i in range(self.stack.count()):
-            w = self.stack.widget(i)
-            if cls is not None and isinstance(w, cls):
-                self.nav_group.button(i).setChecked(True)
-                self.stack.setCurrentIndex(i)
-                if self.isMinimized():
-                    self.showNormal()
-                self.raise_()
-                self.activateWindow()
-                if isinstance(w, PastePage):
-                    w.set_file(path)
-                else:
-                    w.files.clear()
-                    w.files.add([path])
-                return
-
-    def open_paste(self, path: str):
-        for i in range(self.stack.count()):
-            w = self.stack.widget(i)
+        if cls is not None:
+            i = self._index_of(cls)
+            w = self.page(i)
+            self.nav_group.button(i).setChecked(True)
+            self.show_page(i)
+            if self.isMinimized():
+                self.showNormal()
+            self.raise_()
+            self.activateWindow()
             if isinstance(w, PastePage):
                 w.set_file(path)
-                self.nav_group.button(i).setChecked(True)
-                self.stack.setCurrentIndex(i)
-                return
+            else:
+                w.files.clear()
+                w.files.add([path])
+            return
+
+    def open_paste(self, path: str):
+        i = self._index_of(PastePage)
+        w = self.page(i)
+        w.set_file(path)
+        self.nav_group.button(i).setChecked(True)
+        self.show_page(i)
 
     def show_about(self):
         box = QMessageBox(self)
