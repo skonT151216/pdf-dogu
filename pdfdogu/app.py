@@ -640,6 +640,7 @@ class ViewPage(QWidget):
                           "• 인쇄: Ctrl P (찍힐 모양을 미리 보며 쪽 범위·모아 찍기·흑백·양면을 고를 수 있어요)<br>"
                           "• 표시하기: 형광펜·밑줄·메모·서명·도장을 넣고 Ctrl S로 저장 (되돌리기 Ctrl Z)<br>"
                           "• 목차가 있는 PDF는 왼쪽 '목차' 칸에서 장을 눌러 바로 가요. 다시 열면 보던 쪽부터 나와요<br>"
+                          "• 여러 파일은 한 창에 위쪽 탭으로 열려요. 탭을 눌러 오가거나 Ctrl Tab, 탭 닫기는 Ctrl W, 새 탭으로 열기는 Ctrl T<br>"
                           "• 전체 화면: F11, 나갈 때는 Esc<br>"
                           "• PDF 파일을 두 번 눌러 바로 열려면: 파일에서 오른쪽 단추 → 연결 프로그램 → SkonPDF"))
         v.addWidget(c)
@@ -660,8 +661,8 @@ class ViewPage(QWidget):
         self.refresh()
 
     def browse(self):
-        f, _ = QFileDialog.getOpenFileName(self, "PDF 열기", "", "PDF 파일 (*.pdf)")
-        if f:
+        files, _ = QFileDialog.getOpenFileNames(self, "PDF 열기", "", "PDF 파일 (*.pdf)")
+        for f in files:  # 여러 개를 고르면 보기 창에 탭으로 하나씩
             self.open_requested.emit(f)
 
     def dragEnterEvent(self, e):
@@ -2580,21 +2581,30 @@ class MainWindow(QMainWindow):
             self.activateWindow()
 
     def open_viewer(self, path: str | None = None):
-        win = viewer.ViewerWindow()
-        if path and not win.open_file(path):
-            win.deleteLater()
+        """PDF 보기 창(하나)에 파일을 탭으로 연다."""
+        host = self._viewers[0] if self._viewers else None
+        if host is not None and not host.isVisible():   # 닫히는 중인 창은 쓰지 않는다
+            self._viewers.remove(host)
+            host = None
+        fresh = host is None
+        if fresh:
+            host = viewer.ViewerTabs()
+            host.send_to.connect(self.send_to)
+            host.opened.connect(lambda _p: self._refresh_view_page())
+            host.destroyed.connect(lambda _=None, h=host: self._viewers.remove(h) if h in self._viewers else None)
+            self._viewers.append(host)
+            host.showMaximized()
+        win = host.add(path) if path else host.add_empty()
+        if win is None:
             return None
-        win.send_to.connect(self.send_to)
-        win.opened.connect(lambda _p: self._refresh_view_page())
-        win.destroyed.connect(lambda _=None, w=win: self._viewers.remove(w) if w in self._viewers else None)
-        self._viewers.append(win)
-        win.showMaximized()
-        win.raise_()
-        win.activateWindow()
+        if host.isMinimized():
+            host.showMaximized()
+        host.raise_()
+        host.activateWindow()
         if os.name == "nt":  # 다른 프로그램 뒤에 숨지 않도록 맨 앞으로
             try:
                 import ctypes
-                ctypes.windll.user32.SetForegroundWindow(int(win.winId()))
+                ctypes.windll.user32.SetForegroundWindow(int(host.winId()))
             except Exception:
                 pass
         self._refresh_view_page()

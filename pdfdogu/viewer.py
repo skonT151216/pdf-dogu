@@ -347,6 +347,16 @@ class PagesView(QAbstractScrollArea):
         pix = page.get_pixmap(matrix=mat, alpha=False, annots=True)
         return _pix_to_qpixmap(pix, self._dpr())
 
+    def trim(self):
+        """보이지 않는 탭: 지금 화면에 있던 쪽만 남기고 그림을 비워 메모리를 아낀다."""
+        self._timer.stop()
+        self._want = []
+        for k in [k for k in self.cache if k not in self._keep]:
+            old = self.cache.pop(k)
+            self.cache_bytes -= old.width() * old.height() * 4
+            if self.best.get(k[0]) == k:
+                del self.best[k[0]]
+
     def _remember(self, key, pm: QPixmap):
         n = pm.width() * pm.height() * 4
         self.cache[key] = pm
@@ -526,9 +536,12 @@ class ViewerWindow(QWidget):
     """PDF 보기 전용 큰 창. 여러 개를 함께 띄울 수 있다."""
     send_to = Signal(str, str)          # (기능, 파일 경로)
     opened = Signal(str)
+    open_new = Signal(str)              # 탭으로 쓸 때: 이 파일을 새 탭으로 열어 달라
+    closed = Signal()                   # 탭으로 쓸 때: 닫혔다
 
-    def __init__(self, parent=None):
-        super().__init__(parent, Qt.Window)
+    def __init__(self, parent=None, tabbed: bool = False):
+        super().__init__(parent, Qt.Widget if tabbed else Qt.Window)
+        self.tabbed = tabbed
         self.setAttribute(Qt.WA_DeleteOnClose, True)
         self.setAcceptDrops(True)
         self.setMinimumSize(760, 520)
@@ -537,7 +550,7 @@ class ViewerWindow(QWidget):
         self.path: str | None = None
         self.doc: fitz.Document | None = None
         scr = QApplication.primaryScreen()
-        if scr is not None:
+        if scr is not None and not tabbed:
             g = scr.availableGeometry()
             self.resize(int(g.width() * 0.9), int(g.height() * 0.9))
 
@@ -611,6 +624,7 @@ class ViewerWindow(QWidget):
         self._hit_list: list[tuple[int, int]] = []
         self._want_hit = False
 
+        self._shortcuts: list[QShortcut] = []
         for seq, fn in [(QKeySequence.Find, self._focus_search), (QKeySequence.Print, lambda: self.print_doc()),
                         (QKeySequence.Open, self.open_dialog), (QKeySequence.ZoomIn, lambda: self.view.step_zoom(1)),
                         ("Ctrl+=", lambda: self.view.step_zoom(1)), (QKeySequence.ZoomOut, lambda: self.view.step_zoom(-1)),
@@ -619,9 +633,14 @@ class ViewerWindow(QWidget):
                         ("Ctrl+W", self.close), (QKeySequence.Save, self._save_shortcut),
                         ("Ctrl+Shift+S", lambda: self.doc and self.ann.save_as()),
                         (QKeySequence.Undo, lambda: self.doc and self.ann.undo_last())]:
-            QShortcut(QKeySequence(seq), self, activated=fn)
-        QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self._escape)
+            self._shortcuts.append(QShortcut(QKeySequence(seq), self, activated=fn))
+        self._shortcuts.append(QShortcut(QKeySequence(Qt.Key_Escape), self, activated=self._escape))
         self._set_enabled(False)
+
+    def set_active(self, on: bool):
+        """탭으로 쓸 때: 보이는 탭의 단축키만 움직이게 한다."""
+        for sc in self._shortcuts:
+            sc.setEnabled(on)
 
     # ── 도구 줄 ──
     def _btn(self, text: str, tip: str, fn, name="small") -> QPushButton:
@@ -742,9 +761,20 @@ class ViewerWindow(QWidget):
     # ── 열기 ──
     def open_dialog(self):
         start = str(Path(self.path).parent) if self.path else str(Path.home())
+        if self.tabbed:  # 탭으로 쓸 때는 여러 개를 골라 각각 탭으로
+            files, _ = QFileDialog.getOpenFileNames(self, "PDF 열기", start, "PDF 파일 (*.pdf)")
+            self._open_many(files)
+            return
         f, _ = QFileDialog.getOpenFileName(self, "PDF 열기", start, "PDF 파일 (*.pdf)")
         if f:
             self.open_file(f)
+
+    def _open_many(self, files: list[str]):
+        for f in files:
+            if self.doc is None and not self.path:
+                self.open_file(f)       # 빈 탭이면 여기에
+            else:
+                self.open_new.emit(f)   # 나머지는 새 탭으로
 
     def open_file(self, path: str) -> bool:
         if self.doc is not None and not self.ann.ask_save("다른 PDF를 열기"):
@@ -781,16 +811,21 @@ class ViewerWindow(QWidget):
         self.opened.emit(self.path)
         return True
 
+    def showEvent(self, e):
+        super().showEvent(e)
+        if self.doc is not None:          # 탭을 다시 볼 때 쪽 그림 목록을 마저 그린다
+            self._thumb_timer.start()
+
     def dragEnterEvent(self, e):
         if any(u.toLocalFile().lower().endswith(".pdf") for u in e.mimeData().urls()):
             e.acceptProposedAction()
 
     def dropEvent(self, e):
-        for u in e.mimeData().urls():
-            f = u.toLocalFile()
-            if f.lower().endswith(".pdf"):
-                self.open_file(f)
-                break
+        files = [u.toLocalFile() for u in e.mimeData().urls() if u.toLocalFile().lower().endswith(".pdf")]
+        if self.tabbed:
+            self._open_many(files)
+        elif files:
+            self.open_file(files[0])
 
     def closeEvent(self, e):
         if self.doc is not None and not self.ann.ask_save("창을 닫기"):
@@ -806,6 +841,8 @@ class ViewerWindow(QWidget):
             self.doc.close()
             self.doc = None
         super().closeEvent(e)
+        if self.tabbed:
+            self.closed.emit()
 
     # ── 쪽 그림 목록 ──
     def _fill_thumbs(self):
@@ -1127,13 +1164,16 @@ class ViewerWindow(QWidget):
             self.send_to.emit(key, self.path)
 
     def toggle_full(self):
-        if self.isFullScreen():
-            self.showMaximized()
-            self.full_btn.setText("전체 화면")
+        w = self.window()
+        if w.isFullScreen():
+            w.showMaximized()
         else:
-            self.showFullScreen()
-            self.full_btn.setText("전체 화면 끝내기")
+            w.showFullScreen()
+        self.sync_full()
         self.view.setFocus()
+
+    def sync_full(self):
+        self.full_btn.setText("전체 화면 끝내기" if self.window().isFullScreen() else "전체 화면")
 
     def _escape(self):
         if self.ann.mode:
@@ -1142,8 +1182,169 @@ class ViewerWindow(QWidget):
         elif self.find_edit.hasFocus() and self.find_edit.text():
             self.find_edit.clear()
             self.view.setFocus()
-        elif self.isFullScreen():
+        elif self.window().isFullScreen():
             self.toggle_full()
+
+
+class ViewerTabs(QWidget):
+    """PDF 보기 창 하나에 파일마다 위쪽 탭을 만들어 오가며 본다."""
+    send_to = Signal(str, str)
+    opened = Signal(str)
+
+    def __init__(self):
+        super().__init__(None, Qt.Window)
+        self.setAttribute(Qt.WA_DeleteOnClose, True)
+        self.setAcceptDrops(True)
+        self.setMinimumSize(760, 520)
+        self.setWindowTitle(f"{APP_NAME} — PDF 보기")
+        self.setObjectName("viewerTabs")
+        self.setStyleSheet("#viewerTabs { background: #fff7fb; }")
+        self._closing = False
+        scr = QApplication.primaryScreen()
+        if scr is not None:
+            g = scr.availableGeometry()
+            self.resize(int(g.width() * 0.9), int(g.height() * 0.9))
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 4, 0, 0)
+        v.setSpacing(0)
+        self.tabs = QTabWidget()
+        self.tabs.setDocumentMode(True)
+        self.tabs.setTabsClosable(True)
+        self.tabs.setMovable(True)
+        self.tabs.setElideMode(Qt.ElideMiddle)
+        self.tabs.setUsesScrollButtons(True)
+        self.tabs.tabBar().setStyleSheet(   # 파일 탭 줄에만(안쪽 '쪽·목차' 탭에는 쓰지 않음)
+            "QTabBar::tab { min-width: 90px; max-width: 230px; padding: 6px 10px; }"
+            "QTabBar::tab:selected { background: #ffffff; font-weight: bold; }")
+        plus = QToolButton()
+        plus.setText("＋ 열기")
+        plus.setToolTip("PDF를 새 탭으로 열기 (Ctrl+T)")
+        plus.setAutoRaise(True)
+        plus.clicked.connect(self.open_dialog)
+        self.tabs.setCornerWidget(plus, Qt.TopRightCorner)
+        self.tabs.tabCloseRequested.connect(lambda i: self.tabs.widget(i).close())
+        self.tabs.currentChanged.connect(self._current_changed)
+        v.addWidget(self.tabs)
+        for seq, fn in [("Ctrl+T", self.open_dialog),
+                        ("Ctrl+Tab", lambda: self._step(1)), ("Ctrl+PgDown", lambda: self._step(1)),
+                        ("Ctrl+Shift+Tab", lambda: self._step(-1)), ("Ctrl+PgUp", lambda: self._step(-1))]:
+            QShortcut(QKeySequence(seq), self, activated=fn)
+
+    def viewers(self) -> list[ViewerWindow]:
+        return [self.tabs.widget(i) for i in range(self.tabs.count())]
+
+    def current(self) -> ViewerWindow | None:
+        return self.tabs.currentWidget()
+
+    def add(self, path: str) -> ViewerWindow | None:
+        """파일을 탭으로 연다. 이미 열려 있으면 그 탭으로 간다."""
+        key = os.path.normcase(os.path.abspath(path))
+        for w in self.viewers():
+            if w.path and os.path.normcase(os.path.abspath(w.path)) == key:
+                self.tabs.setCurrentWidget(w)
+                return w
+        cur = self.current()
+        if cur is not None and cur.doc is None and not cur.path:   # 빈 탭이 있으면 거기에
+            return cur if cur.open_file(path) else None
+        w = self._attach()
+        if not w.open_file(path):
+            self.tabs.removeTab(self.tabs.indexOf(w))
+            w.deleteLater()
+            if self.tabs.count() == 0:
+                self.close()
+            return None
+        return w
+
+    def add_empty(self) -> ViewerWindow:
+        cur = self.current()
+        if cur is not None and cur.doc is None and not cur.path:
+            return cur
+        return self._attach()
+
+    def _attach(self) -> ViewerWindow:
+        w = ViewerWindow(tabbed=True)
+        w.send_to.connect(self.send_to)
+        w.opened.connect(self.opened)
+        w.open_new.connect(self.add)
+        w.closed.connect(lambda w=w: self._tab_closed(w))
+        w.windowTitleChanged.connect(lambda _t, w=w: self._title(w))
+        i = self.tabs.addTab(w, "새 탭")
+        self.tabs.setCurrentIndex(i)
+        self._title(w)
+        return w
+
+    def _title(self, w: ViewerWindow):
+        i = self.tabs.indexOf(w)
+        if i < 0:
+            return
+        t = w.windowTitle()
+        short = t.replace(f" — {APP_NAME}", "") if w.path else "새 탭"
+        self.tabs.setTabText(i, short)
+        self.tabs.setTabToolTip(i, w.path or "")
+        if w is self.current():
+            self.setWindowTitle(t)
+
+    def _tab_closed(self, w: ViewerWindow):
+        i = self.tabs.indexOf(w)
+        if i >= 0:
+            self.tabs.removeTab(i)
+        if self.tabs.count() == 0 and not self._closing:
+            self.close()
+
+    def _current_changed(self, idx: int):
+        for i, w in enumerate(self.viewers()):
+            w.set_active(i == idx)
+            if i != idx:
+                w.view.trim()
+        w = self.current()
+        if w is not None:
+            self.setWindowTitle(w.windowTitle())
+            w.sync_full()
+            w.view.setFocus()
+
+    def _step(self, d: int):
+        n = self.tabs.count()
+        if n > 1:
+            self.tabs.setCurrentIndex((self.tabs.currentIndex() + d) % n)
+
+    def open_dialog(self):
+        w = self.current()
+        start = str(Path(w.path).parent) if w is not None and w.path else str(Path.home())
+        files, _ = QFileDialog.getOpenFileNames(self, "PDF 열기", start, "PDF 파일 (*.pdf)")
+        for f in files:
+            self.add(f)
+
+    def dragEnterEvent(self, e):
+        if any(u.toLocalFile().lower().endswith(".pdf") for u in e.mimeData().urls()):
+            e.acceptProposedAction()
+
+    def dropEvent(self, e):
+        for u in e.mimeData().urls():
+            f = u.toLocalFile()
+            if f.lower().endswith(".pdf"):
+                self.add(f)
+
+    def changeEvent(self, e):
+        super().changeEvent(e)
+        if e.type() == e.Type.WindowStateChange:
+            full = self.isFullScreen()
+            self.tabs.tabBar().setVisible(not full)   # 전체 화면에서는 탭 줄을 숨긴다
+            corner = self.tabs.cornerWidget(Qt.TopRightCorner)
+            if corner is not None:
+                corner.setVisible(not full)
+            for w in self.viewers():
+                w.sync_full()
+
+    def closeEvent(self, e):
+        self._closing = True
+        for w in self.viewers():
+            if w.doc is not None and w.ann.dirty:
+                self.tabs.setCurrentWidget(w)     # 어느 파일을 묻는지 보이게
+            if not w.close():
+                self._closing = False
+                e.ignore()
+                return
+        super().closeEvent(e)
 
 
 # ───────────────────────────── 최근 파일 ─────────────────────────────
