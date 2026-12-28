@@ -32,8 +32,25 @@ GAP, MARGIN = 14, 18
 CACHE_BYTES = 160 * 1024 * 1024
 MAX_SIDE = 6000              # 너무 크게 확대했을 때는 이 크기까지만 그리고 늘려 보인다
 THUMB_W, THUMB_H = 118, 150
-SEND_TARGETS = [("redact", "개인정보 가리기"), ("paste", "한글에 붙여넣기"),
-                ("organize", "페이지 정리"), ("ocr", "글자 인식(OCR)")]
+# 보기 창의 '편집하기' 메뉴: (묶음 이름, [(기능 화면 이름, 메뉴 글자)])
+EDIT_GROUPS = [
+    ("쪽 다루기", [("OrganizePage", "페이지 정리 (순서 바꾸기·돌리기·지우기)"),
+                 ("ExtractPage", "필요한 쪽만 따로 저장"),
+                 ("SplitPage", "여러 파일로 나누기"),
+                 ("RotatePage", "회전·대칭"),
+                 ("CropPage", "영역 자르기 (여백 잘라 내기)")]),
+    ("파일 만들기", [("MergePage", "다른 PDF와 합치기"),
+                  ("PdfToImagePage", "그림 파일(PNG·JPG)로 저장"),
+                  ("CompressPage", "용량 줄이기"),
+                  ("StampPage", "워터마크·쪽 번호 넣기"),
+                  ("PasswordPage", "암호 걸기·풀기")]),
+    ("글자", [("RedactPage", "개인정보 가리기"),
+            ("OcrPage", "글자 인식(OCR)"),
+            ("PastePage", "한글에 붙여넣기")]),
+]
+# 쪽에서 오른쪽 단추를 누르면 그 쪽만 골라 둔 채로 여는 편집
+PAGE_EDITS = [("ExtractPage", "{n}쪽만 따로 저장…"), ("RotatePage", "{n}쪽 돌리기…"),
+              ("PdfToImagePage", "{n}쪽을 그림 파일로 저장…"), ("RedactPage", "{n}쪽에서 개인정보 가리기…")]
 
 
 def _pix_to_qpixmap(pix: "fitz.Pixmap", dpr: float) -> QPixmap:
@@ -534,7 +551,7 @@ class PagesView(QAbstractScrollArea):
 
 class ViewerWindow(QWidget):
     """PDF 보기 전용 큰 창. 여러 개를 함께 띄울 수 있다."""
-    send_to = Signal(str, str)          # (기능, 파일 경로)
+    send_to = Signal(str, str, str)     # (기능 화면, 파일 경로, 쪽 번호 — 비면 전체)
     opened = Signal(str)
     open_new = Signal(str)              # 탭으로 쓸 때: 이 파일을 새 탭으로 열어 달라
     closed = Signal()                   # 탭으로 쓸 때: 닫혔다
@@ -630,7 +647,7 @@ class ViewerWindow(QWidget):
                         ("Ctrl+=", lambda: self.view.step_zoom(1)), (QKeySequence.ZoomOut, lambda: self.view.step_zoom(-1)),
                         ("Ctrl+0", lambda: self.view.set_fit("width")), ("F11", self.toggle_full),
                         ("F3", lambda: self.find_step(1)), ("Shift+F3", lambda: self.find_step(-1)),
-                        ("Ctrl+W", self.close), (QKeySequence.Save, self._save_shortcut),
+                        ("Ctrl+W", self.close), ("Ctrl+E", lambda: self.doc and self.send_btn.showMenu()), (QKeySequence.Save, self._save_shortcut),
                         ("Ctrl+Shift+S", lambda: self.doc and self.ann.save_as()),
                         (QKeySequence.Undo, lambda: self.doc and self.ann.undo_last())]:
             self._shortcuts.append(QShortcut(QKeySequence(seq), self, activated=fn))
@@ -720,16 +737,15 @@ class ViewerWindow(QWidget):
         self.full_btn = self._btn("전체 화면", "화면 가득 보기 (F11, 나갈 때 Esc)", self.toggle_full)
         h.addWidget(self.full_btn)
         self.send_btn = QToolButton()
-        self.send_btn.setText("다른 기능으로 ▾")
-        self.send_btn.setToolTip("지금 보는 PDF를 다른 기능으로 바로 보내기")
+        self.send_btn.setText("편집하기 ▾")
+        self.send_btn.setToolTip("지금 보는 PDF를 이 창에서 바로 편집해요: 쪽 정리·추출·나누기·합치기·그림 저장 등 (Ctrl+E)")
         self.send_btn.setPopupMode(QToolButton.InstantPopup)
         self.send_btn.setCursor(Qt.PointingHandCursor)
         self.send_btn.setStyleSheet("QToolButton { background: white; color: #db2777; border: 1px solid #f9a8d4;"
                                     " border-radius: 10px; padding: 7px 12px; font-weight: 700; }"
                                     " QToolButton::menu-indicator { image: none; width: 0; }")
         menu = QMenu(self.send_btn)
-        for key, label in SEND_TARGETS:
-            menu.addAction(label, lambda k=key: self._send(k))
+        self._fill_edit_menu(menu)
         self.send_btn.setMenu(menu)
         h.addWidget(self.send_btn)
         self.print_btn = self._btn("인쇄", "미리 보며 인쇄 (Ctrl+P)", lambda: self.print_doc(), "primary")
@@ -1138,10 +1154,26 @@ class ViewerWindow(QWidget):
                 m.addAction("이 표시 지우기", lambda: self.ann.delete(hit, xref))
                 m.addSeparator()
         m.addAction(f"{pno + 1}쪽 글자 복사 (줄·표 정리해서)", lambda: self.copy_page_text(pno))
-        m.addAction("끌어서 고른 부분만 복사하기…", lambda: self._send("paste"))
+        m.addAction("끌어서 고른 부분만 복사하기…", lambda: self._send("PastePage", str(pno + 1)))
+        m.addSeparator()
+        for key, label in PAGE_EDITS:
+            m.addAction(label.format(n=pno + 1), lambda k=key: self._send(k, str(pno + 1)))
+        self._fill_edit_menu(m.addMenu("편집하기 (파일 전체)"))
         m.addSeparator()
         m.addAction(f"{pno + 1}쪽만 인쇄…", lambda: self.print_doc(only=pno))
         m.exec(pos)
+
+    def _fill_edit_menu(self, menu: QMenu):
+        for i, (group, items) in enumerate(EDIT_GROUPS):
+            if i:
+                menu.addSeparator()
+            head = menu.addAction(group)       # 윈도 기본 모양에서도 묶음 이름이 보이도록 글자 줄로
+            head.setEnabled(False)
+            f = head.font()
+            f.setBold(True)
+            head.setFont(f)
+            for key, label in items:
+                menu.addAction(label, lambda k=key: self._send(k))
 
     def copy_page_text(self, pno: int) -> str:
         """한 쪽의 글을 한글에 붙이기 좋게(줄 이음·표는 칸 나눔) 정리해 복사한다."""
@@ -1159,9 +1191,9 @@ class ViewerWindow(QWidget):
         self.msg.setText(f"{pno + 1}쪽 글자({len(text)}자)를 복사했어요. 한글에서 Ctrl+V로 붙이면 됩니다.")
         return text
 
-    def _send(self, key: str):
-        if self.path and self.ann.ask_save("다른 기능으로 보내기"):
-            self.send_to.emit(key, self.path)
+    def _send(self, key: str, pages: str = ""):
+        if self.path and self.ann.ask_save("편집하기"):
+            self.send_to.emit(key, self.path, pages)
 
     def toggle_full(self):
         w = self.window()
@@ -1188,7 +1220,7 @@ class ViewerWindow(QWidget):
 
 class ViewerTabs(QWidget):
     """PDF 보기 창 하나에 파일마다 위쪽 탭을 만들어 오가며 본다."""
-    send_to = Signal(str, str)
+    send_to = Signal(str, str, str)
     opened = Signal(str)
 
     def __init__(self):

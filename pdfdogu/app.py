@@ -186,6 +186,8 @@ class FileList(QWidget):
         v.addWidget(self.list, 1)
 
         bar = QHBoxLayout()
+        self._bar = bar
+        self._bar_btns: list[QPushButton] = []
         self.count = QLabel("")
         self.count.setObjectName("muted")
         bar.addWidget(self.count)
@@ -199,8 +201,23 @@ class FileList(QWidget):
             b.setCursor(Qt.PointingHandCursor)
             b.clicked.connect(fn)
             bar.addWidget(b)
+            self._bar_btns.append(b)
         v.addLayout(bar)
         self._update()
+
+    def compact(self, can_add: bool = False):
+        """보기 창에서 연 편집 화면: 파일이 이미 들어 있으니 끌어다 놓는 칸을 숨기고 목록을 줄인다."""
+        self.drop.setVisible(False)
+        self.list.setMinimumHeight(36)
+        self.list.setMaximumHeight(120 if can_add else 40)
+        for b in self._bar_btns:
+            b.setVisible(can_add)
+        if can_add:
+            more = QPushButton("＋ 다른 PDF 더하기")
+            more.setObjectName("small")
+            more.setCursor(Qt.PointingHandCursor)
+            more.clicked.connect(self.browse)
+            self._bar.insertWidget(2, more)
 
     # 끌어다 놓기
     def dragEnterEvent(self, e):
@@ -640,6 +657,8 @@ class ViewPage(QWidget):
                           "• 인쇄: Ctrl P (찍힐 모양을 미리 보며 쪽 범위·모아 찍기·흑백·양면을 고를 수 있어요)<br>"
                           "• 표시하기: 형광펜·밑줄·메모·서명·도장을 넣고 Ctrl S로 저장 (되돌리기 Ctrl Z)<br>"
                           "• 목차가 있는 PDF는 왼쪽 '목차' 칸에서 장을 눌러 바로 가요. 다시 열면 보던 쪽부터 나와요<br>"
+                          "• 편집하기(Ctrl E): 쪽 정리·추출·나누기·합치기·그림 저장 등을 보기 창에서 바로 해요. "
+                          "쪽에서 오른쪽 단추를 누르면 그 쪽만 골라 둔 채로 열려요<br>"
                           "• 여러 파일은 한 창에 위쪽 탭으로 열려요. 탭을 눌러 오가거나 Ctrl Tab, 탭 닫기는 Ctrl W, 새 탭으로 열기는 Ctrl T<br>"
                           "• 전체 화면: F11, 나갈 때는 Esc<br>"
                           "• PDF 파일을 두 번 눌러 바로 열려면: 파일에서 오른쪽 단추 → 연결 프로그램 → SkonPDF"))
@@ -2636,24 +2655,18 @@ class MainWindow(QMainWindow):
             if isinstance(w, ViewPage):
                 w.refresh()
 
-    def send_to(self, key: str, path: str):
-        """보기 창에서 보던 PDF를 다른 기능 화면으로 넘긴다."""
-        cls = {"redact": RedactPage, "paste": PastePage, "organize": OrganizePage, "ocr": OcrPage}.get(key)
-        if cls is not None:
-            i = self._index_of(cls)
-            w = self.page(i)
-            self.nav_group.button(i).setChecked(True)
-            self.show_page(i)
-            if self.isMinimized():
-                self.showNormal()
-            self.raise_()
-            self.activateWindow()
-            if isinstance(w, PastePage):
-                w.set_file(path)
-            else:
-                w.files.clear()
-                w.files.add([path])
-            return
+    def send_to(self, key: str, path: str, pages: str = ""):
+        """보기 창에서 고른 편집 기능을 그 창 위에 바로 연다(이 창의 기능 화면 목록은 건드리지 않음)."""
+        old = {"redact": "RedactPage", "paste": "PastePage", "organize": "OrganizePage", "ocr": "OcrPage"}
+        cls = {c.__name__: c for *_, c in TOOLS}.get(old.get(key, key))
+        if cls is None:
+            return None
+        host = next((h for h in self._viewers if h.isVisible()), None)
+        dlg = ToolDialog(cls, path, pages, host or self)
+        dlg.open_pdf.connect(self.open_viewer)
+        dlg.open_tool.connect(self.send_to)
+        dlg.exec()
+        return dlg
 
     def open_paste(self, path: str):
         i = self._index_of(PastePage)
@@ -2731,6 +2744,112 @@ class MainWindow(QMainWindow):
         t.done.connect(finished)
         self._threads.append(t)
         t.start()
+
+
+class ToolDialog(QDialog):
+    """보기 창에서 편집 기능 하나를 그 창 위에 띄운다. 지금 보던 파일(과 쪽)을 미리 넣어 둔다."""
+    open_pdf = Signal(str)                 # 만든 PDF를 보기 창 탭으로
+    open_tool = Signal(str, str, str)      # 다른 편집 기능으로 이어서(글자 인식 → 한글에 붙여넣기)
+
+    def __init__(self, cls, path: str, pages: str = "", parent=None):
+        super().__init__(parent)
+        self.setWindowTitle(f"{cls.title} — {Path(path).name}")
+        self.setModal(True)
+        self.outs: list[str] = []
+        ref = parent.size() if parent is not None else QApplication.primaryScreen().availableGeometry().size()
+        w, h = ref.width(), ref.height()
+        self.resize(max(720, min(1100, int(w * 0.75))), max(560, min(900, int(h * 0.88))))
+        v = QVBoxLayout(self)
+        v.setContentsMargins(0, 0, 0, 0)
+        v.setSpacing(0)
+        self.page = cls()
+        _tidy_spinboxes(self.page)
+        if isinstance(self.page, PastePage):
+            self.page.set_file(path)
+        else:
+            self.page.files.clear()
+            self.page.files.add([path])
+        self.page.files.compact(can_add=isinstance(self.page, MergePage))
+        if not isinstance(self.page, (PastePage, MergePage)):
+            self.page.status.setText("보던 PDF를 넣어 두었어요. 설정을 확인하고 실행을 누르세요.")
+        if pages and getattr(self.page, "pages", None) is not None:
+            self.page.pages.setText(pages)
+        orig = self.page._on_done
+        self.page._on_done = lambda outs, errors: (orig(outs, errors), self._done(outs))
+        v.addWidget(self.page, 1)
+
+        self.result = QFrame()
+        self.result.setObjectName("resultBar")
+        self.result.setStyleSheet("#resultBar { background: #fdf2f8; border-top: 1px solid #f5d0e3; }")
+        r = QHBoxLayout(self.result)
+        r.setContentsMargins(20, 10, 20, 10)
+        self.result_lbl = QLabel()
+        self.result_lbl.setWordWrap(True)
+        self.tab_btn = QPushButton("새 탭으로 열기")
+        self.tab_btn.setObjectName("primary")
+        self.tab_btn.clicked.connect(self._open_tabs)
+        self.folder_btn = QPushButton("결과 폴더 열기")
+        self.folder_btn.setObjectName("ghost")
+        self.folder_btn.clicked.connect(lambda: self.outs and open_folder(Path(self.outs[0])))
+        r.addWidget(self.result_lbl, 1)
+        r.addWidget(self.folder_btn)
+        r.addWidget(self.tab_btn)
+        self.result.setVisible(False)
+        v.addWidget(self.result)
+
+        bottom = QHBoxLayout()
+        bottom.setContentsMargins(20, 8, 20, 12)
+        tip = QLabel("원본 PDF는 그대로 두고 새 파일로 저장해요.")
+        tip.setObjectName("muted")
+        close = QPushButton("닫기")
+        close.setObjectName("ghost")
+        close.clicked.connect(self.reject)
+        bottom.addWidget(tip, 1)
+        bottom.addWidget(close)
+        v.addLayout(bottom)
+
+    def _pdfs(self) -> list[str]:
+        return [o for o in self.outs if str(o).lower().endswith(".pdf") and Path(o).exists()]
+
+    def _done(self, outs):
+        self.outs = [str(o) for o in (outs or [])]
+        if not self.outs:
+            return
+        pdfs = self._pdfs()
+        n = len(self.outs)
+        name = Path(self.outs[0]).name if n == 1 else f"파일 {n}개"
+        self.result_lbl.setText(f"<b>완료!</b> {name}를 만들었어요."
+                                + (" 바로 열어 볼까요?" if pdfs else ""))
+        self.tab_btn.setVisible(bool(pdfs))
+        self.tab_btn.setText("새 탭으로 열기" if len(pdfs) == 1 else f"{min(len(pdfs), 10)}개를 탭으로 열기")
+        self.result.setVisible(True)
+
+    def _open_tabs(self):
+        pdfs = self._pdfs()[:10]   # 너무 많이 열어 무거워지지 않게 10개까지
+        self.accept()
+        for f in pdfs:
+            self.open_pdf.emit(f)
+
+    def open_paste(self, path: str):  # 글자 인식 화면의 '한글에 붙여넣기' 단추
+        self.accept()
+        self.open_tool.emit("PastePage", path, "")
+
+    def _busy(self) -> bool:
+        w = self.page.worker
+        return w is not None and w.isRunning()
+
+    def reject(self):
+        if self._busy():
+            QMessageBox.information(self, APP_NAME, "작업이 끝날 때까지 잠시 기다려 주세요.")
+            return
+        super().reject()
+
+    def closeEvent(self, e):
+        if self._busy():
+            e.ignore()
+            QMessageBox.information(self, APP_NAME, "작업이 끝날 때까지 잠시 기다려 주세요.")
+            return
+        super().closeEvent(e)
 
 
 class UpdateDialog(QDialog):
